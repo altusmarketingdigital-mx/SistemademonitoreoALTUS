@@ -37,13 +37,37 @@ CREATE TABLE IF NOT EXISTS domain_checks (
   json TEXT NOT NULL,
   checked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  permissions TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
 `);
 
-// Migración segura para columnas nuevas en manual_payments
+// Migración segura para columnas nuevas en manual_payments e incidents
 {
   const cols = new Set((db.prepare('PRAGMA table_info(manual_payments)').all() as { name: string }[]).map((c) => c.name));
   if (!cols.has('category')) db.exec('ALTER TABLE manual_payments ADD COLUMN category TEXT');
   if (!cols.has('domain')) db.exec('ALTER TABLE manual_payments ADD COLUMN domain TEXT');
+  const incCols = new Set((db.prepare('PRAGMA table_info(incidents)').all() as { name: string }[]).map((c) => c.name));
+  if (!incCols.has('read_at')) db.exec('ALTER TABLE incidents ADD COLUMN read_at TEXT');
+  if (!incCols.has('read_by')) db.exec('ALTER TABLE incidents ADD COLUMN read_by TEXT');
+  const domCols = new Set((db.prepare('PRAGMA table_info(domain_checks)').all() as { name: string }[]).map((c) => c.name));
+  if (!domCols.has('ack_at')) db.exec('ALTER TABLE domain_checks ADD COLUMN ack_at TEXT');
+  if (!domCols.has('ack_by')) db.exec('ALTER TABLE domain_checks ADD COLUMN ack_by TEXT');
 }
 
 // ---------- recursos ----------
@@ -94,6 +118,7 @@ export function pruneSamples(days = 30) {
 export interface Incident {
   id: number; resource_id: string; provider: string; name: string;
   severity: string; message: string; opened_at: string; resolved_at: string | null;
+  read_at: string | null; read_by: string | null;
 }
 export const openIncident = (resourceId: string) =>
   db.prepare('SELECT * FROM incidents WHERE resource_id=? AND resolved_at IS NULL').get(resourceId) as Incident | undefined;
@@ -103,13 +128,33 @@ export function createIncident(r: Resource) {
     .run(r.id, r.provider, r.name, r.status, r.reasons.join(' · ') || r.statusText, new Date().toISOString());
 }
 export function updateIncident(id: number, r: Resource) {
-  db.prepare('UPDATE incidents SET severity=?, message=? WHERE id=?').run(r.status, r.reasons.join(' · ') || r.statusText, id);
+  // Si empeora a crítico, volver a marcarlo como pendiente (no leído)
+  const resetRead = r.status === 'critical' ? ', read_at=NULL, read_by=NULL' : '';
+  db.prepare(`UPDATE incidents SET severity=?, message=?${resetRead} WHERE id=?`)
+    .run(r.status, r.reasons.join(' · ') || r.statusText, id);
 }
 export function resolveIncident(id: number) {
   db.prepare('UPDATE incidents SET resolved_at=? WHERE id=?').run(new Date().toISOString(), id);
 }
-export const listIncidents = (limit = 100) =>
-  db.prepare('SELECT * FROM incidents ORDER BY resolved_at IS NOT NULL, opened_at DESC LIMIT ?').all(limit) as unknown as Incident[];
+export function markIncidentRead(id: number, read: boolean, actorName?: string) {
+  if (read) {
+    db.prepare('UPDATE incidents SET read_at=?, read_by=? WHERE id=?')
+      .run(new Date().toISOString(), actorName ?? '', id);
+  } else {
+    db.prepare('UPDATE incidents SET read_at=NULL, read_by=NULL WHERE id=?').run(id);
+  }
+}
+export function markAllIncidentsRead(actorName?: string) {
+  const res = db.prepare('UPDATE incidents SET read_at=?, read_by=? WHERE read_at IS NULL AND resolved_at IS NULL')
+    .run(new Date().toISOString(), actorName ?? '');
+  return Number(res.changes ?? 0);
+}
+export function countPendingIncidents() {
+  const row = db.prepare('SELECT COUNT(*) as c FROM incidents WHERE resolved_at IS NULL AND read_at IS NULL').get() as { c: number };
+  return Number(row?.c ?? 0);
+}
+export const listIncidents = (limit = 200) =>
+  db.prepare('SELECT * FROM incidents ORDER BY resolved_at IS NOT NULL, read_at IS NOT NULL, opened_at DESC LIMIT ?').all(limit) as unknown as Incident[];
 
 // ---------- pagos manuales ----------
 export interface ManualPayment {
@@ -159,8 +204,15 @@ export const kvSet = (k: string, v: string) => db.prepare('INSERT OR REPLACE INT
 
 // ---------- monitoreo de dominios ----------
 export function upsertDomainCheck(d: DomainCheck) {
-  db.prepare('INSERT OR REPLACE INTO domain_checks(host,status,online,json,checked_at) VALUES(?,?,?,?,?)')
-    .run(d.host, d.status, d.online ? 1 : 0, JSON.stringify(d), d.checkedAt);
+  const prev = db.prepare('SELECT ack_at, ack_by FROM domain_checks WHERE host=?').get(d.host) as
+    | { ack_at: string | null; ack_by: string | null }
+    | undefined;
+  // Si el dominio se recuperó (ok), limpiar "leído" para alertar de nuevo si vuelve a caerse en el futuro
+  const keepAck = d.status !== 'ok';
+  const ackAt = keepAck ? (prev?.ack_at ?? null) : null;
+  const ackBy = keepAck ? (prev?.ack_by ?? null) : null;
+  db.prepare('INSERT OR REPLACE INTO domain_checks(host,status,online,json,checked_at,ack_at,ack_by) VALUES(?,?,?,?,?,?,?)')
+    .run(d.host, d.status, d.online ? 1 : 0, JSON.stringify(d), d.checkedAt, ackAt, ackBy);
   if (d.latencyMs != null) {
     db.prepare('INSERT INTO samples(resource_id,key,value,ts) VALUES(?,?,?,?)')
       .run(`domain:${d.host}`, 'latency', d.latencyMs, Date.now());
@@ -168,13 +220,42 @@ export function upsertDomainCheck(d: DomainCheck) {
 }
 
 export function getDomainCheck(host: string): DomainCheck | undefined {
-  const row = db.prepare('SELECT json FROM domain_checks WHERE host=?').get(host) as { json: string } | undefined;
-  return row ? JSON.parse(row.json) : undefined;
+  const row = db.prepare('SELECT json, ack_at, ack_by FROM domain_checks WHERE host=?').get(host) as
+    | { json: string; ack_at: string | null; ack_by: string | null }
+    | undefined;
+  return row ? { ...JSON.parse(row.json), acknowledgedAt: row.ack_at ?? null, acknowledgedBy: row.ack_by ?? null } : undefined;
 }
 
 export function listDomainChecks(): DomainCheck[] {
-  const rows = db.prepare('SELECT json FROM domain_checks ORDER BY host').all() as { json: string }[];
-  return rows.map((r) => JSON.parse(r.json));
+  const rows = db.prepare('SELECT json, ack_at, ack_by FROM domain_checks ORDER BY host').all() as
+    | { json: string; ack_at: string | null; ack_by: string | null }[];
+  return rows.map((r) => ({ ...JSON.parse(r.json), acknowledgedAt: r.ack_at ?? null, acknowledgedBy: r.ack_by ?? null }));
+}
+
+export function setDomainAck(host: string, read: boolean, actorName?: string) {
+  const key = host.trim().toLowerCase().replace(/^www\./, '');
+  const now = new Date().toISOString();
+  if (read) {
+    db.prepare('UPDATE domain_checks SET ack_at=?, ack_by=? WHERE host=?').run(now, actorName ?? '', key);
+    db.prepare('UPDATE incidents SET read_at=?, read_by=? WHERE resource_id=? AND resolved_at IS NULL')
+      .run(now, actorName ?? '', `domain:${key}`);
+  } else {
+    db.prepare('UPDATE domain_checks SET ack_at=NULL, ack_by=NULL WHERE host=?').run(key);
+    db.prepare('UPDATE incidents SET read_at=NULL, read_by=NULL WHERE resource_id=? AND resolved_at IS NULL')
+      .run(`domain:${key}`);
+  }
+}
+
+export function ackAllDownDomains(actorName?: string) {
+  const now = new Date().toISOString();
+  const rows = db.prepare("SELECT host FROM domain_checks WHERE status='critical' AND ack_at IS NULL").all() as { host: string }[];
+  const updDom = db.prepare('UPDATE domain_checks SET ack_at=?, ack_by=? WHERE host=?');
+  const updInc = db.prepare('UPDATE incidents SET read_at=?, read_by=? WHERE resource_id=? AND resolved_at IS NULL');
+  for (const { host } of rows) {
+    updDom.run(now, actorName ?? '', host);
+    updInc.run(now, actorName ?? '', `domain:${host}`);
+  }
+  return rows.length;
 }
 
 export function pruneDomainChecks(activeHosts: string[]) {

@@ -103,4 +103,6 @@ export interface DomainCheck {
   diagnosis: string;
   reasons: string[];
   checkedAt: string;
+  acknowledgedAt?: string | null;
+  acknowledgedBy?: string | null;
 }

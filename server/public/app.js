@@ -1,4 +1,4 @@
-// Infra Monitor · dashboard web (sin dependencias)
+// ALTUS · Sistema de Monitoreo — Dashboard web (sin dependencias)
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,12 +22,15 @@ const PAY_TYPE = {
   payment_method: 'Tarjeta / Método',
   other: 'Otro',
 };
+const DOM_STATUS = { ok: 'En línea', warning: 'Atención', critical: 'Caído', unknown: 'Sin datos' };
 
 const nowInit = new Date();
 const state = {
   token: localStorage.getItem('im_token') || '',
+  user: null,
   tab: 'summary',
   provider: 'all',
+  svcStatus: 'all',
   q: '',
   summary: null,
   resources: [],
@@ -42,20 +45,64 @@ const state = {
   payType: 'all',
   payQ: '',
   calYear: nowInit.getFullYear(),
-  calMonth: nowInit.getMonth(), // 0..11
-  calSelectedDay: null, // 'YYYY-MM-DD' | null
+  calMonth: nowInit.getMonth(),
+  calSelectedDay: null,
+  incidents: [],
+  incFilter: 'pending',
+  incQ: '',
+  users: [],
 };
+
+// ---------- Tema claro / oscuro ----------
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('altus_theme', t);
+  const btn = $('#themeBtn');
+  if (btn) btn.textContent = t === 'dark' ? '☀ Claro' : '🌙 Oscuro';
+}
+applyTheme(localStorage.getItem('altus_theme') || 'dark');
+$('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+
+// ---------- Menú móvil ----------
+function setMobileMenu(open) {
+  $('#sidebar')?.classList.toggle('open', open);
+  $('#sidebarBackdrop')?.classList.toggle('hidden', !open);
+}
+$('#menuToggle')?.addEventListener('click', () => setMobileMenu(true));
+$('#sidebarClose')?.addEventListener('click', () => setMobileMenu(false));
+$('#sidebarBackdrop')?.addEventListener('click', () => setMobileMenu(false));
+
+// ---------- Permisos ----------
+const isAdmin = () => state.user?.role === 'admin';
+const can = (perm) => isAdmin() || !!state.user?.permissions?.[perm];
+const canSeeDomainPayments = () => can('view_all_payments') || can('view_domain_payments');
+const canSeeDomains = () => can('view_domains') || can('view_domain_payments');
+const canSeeServices = () => can('view_services');
+const canManagePayments = () => can('manage_payments');
+const canRefresh = () => can('trigger_refresh');
 
 // ---------- API ----------
 async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
   const res = await fetch(path, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}`, ...(opts.headers || {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
-  if (res.status === 401) { showLogin('Token inválido'); throw new Error('401'); }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  let data = null;
+  try { data = await res.json(); } catch { /* noop */ }
+  if (res.status === 401 && !opts.noRedirect) {
+    state.token = '';
+    state.user = null;
+    localStorage.removeItem('im_token');
+    showAuth('login', data?.error || 'Sesión expirada. Inicia sesión nuevamente.');
+    throw new Error('401');
+  }
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
 }
 
 // ---------- formato ----------
@@ -104,6 +151,7 @@ const ago = (iso) => {
 const days = (d) => (d == null ? '' : d < 0 ? `vencido hace ${-d} d` : d === 0 ? 'hoy' : d === 1 ? 'mañana' : `en ${d} días`);
 const pill = (s, txt) => `<span class="pill ${s}">${esc(txt ?? STATUS[s] ?? s)}</span>`;
 const sevOf = (pct) => (pct >= 95 ? 'critical' : pct >= 80 ? 'warning' : '');
+const initialsOf = (name = '') => name.trim().split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() || '').join('') || 'A';
 
 function metricBar(m) {
   if (m.pct == null || m.limit == null) return '';
@@ -126,23 +174,66 @@ function billingLine(b) {
   return `<div class="billing-line">${first}<span>${rest.join(' · ')}</span></div>`;
 }
 
-// ---------- vistas ----------
+// ---------- UI por usuario / rol ----------
+function applyUserUI() {
+  const u = state.user;
+  if (!u) return;
+  $('#userAvatar').textContent = initialsOf(u.name);
+  $('#userName').textContent = u.name;
+  $('#userRoleLabel').textContent = u.role === 'admin'
+    ? 'Administrador'
+    : can('view_all_payments') ? 'Acceso completo'
+    : can('view_domain_payments') ? 'Pagos de dominios'
+    : 'Usuario';
+
+  $('#navServices').classList.toggle('hidden', !canSeeServices());
+  $('#navDomains').classList.toggle('hidden', !canSeeDomains());
+  $('#navPayments').classList.toggle('hidden', !canSeeDomainPayments());
+  $('#navUsers').classList.toggle('hidden', !isAdmin());
+  $('#navAdminGroup')?.classList.toggle('hidden', !isAdmin());
+  $('#refreshBtn').classList.toggle('hidden', !canRefresh());
+  $('#checkDomainsBtn').classList.toggle('hidden', !canRefresh());
+  $('#manualPaymentPanel').classList.toggle('hidden', !canManagePayments());
+
+  // Si la pestaña actual ya no está permitida, volver a Resumen
+  if (
+    (state.tab === 'services' && !canSeeServices()) ||
+    (state.tab === 'domains' && !canSeeDomains()) ||
+    (state.tab === 'payments' && !canSeeDomainPayments()) ||
+    (state.tab === 'users' && !isAdmin())
+  ) {
+    state.tab = 'summary';
+  }
+}
+
+// ---------- Resumen ----------
 function renderSummary() {
   const s = state.summary;
   if (!s) return;
   $('#overallDot').className = `dot ${s.overall}`;
-  $('#lastUpdate').textContent = `Actualizado ${ago(s.generatedAt)} · ${s.total} recursos`;
+  const lbl = $('#overallLabel');
+  if (lbl) {
+    lbl.textContent = s.overall === 'ok' ? 'Todo en línea'
+      : s.overall === 'warning' ? 'Requiere atención'
+      : s.overall === 'critical' ? 'Alertas críticas' : 'Sin datos';
+  }
+  $('#lastUpdate').textContent = s.refreshing
+    ? `Actualizando proveedores… · ${s.total} recursos`
+    : `Actualizado ${ago(s.generatedAt)} · ${s.total} recursos`;
+  setRefreshBtnState(!!s.refreshing);
   const inc = $('#incBadge');
   inc.textContent = s.openIncidents; inc.classList.toggle('hidden', !s.openIncidents);
+
   const dSum = s.domains;
   const domBadge = $('#domBadge');
   if (domBadge) {
-    const issues = (dSum?.down || 0);
+    const issues = dSum?.downPending ?? dSum?.down ?? 0;
     domBadge.textContent = issues;
     domBadge.classList.toggle('hidden', !issues);
   }
   const bar = $('#domainSummaryBar');
   if (bar && dSum && (dSum.total > 0 || dSum.running)) {
+    const pendingDown = dSum.downPending ?? dSum.down ?? 0;
     bar.classList.remove('hidden');
     bar.innerHTML = `
       <div class="domain-bar-main">
@@ -153,12 +244,13 @@ function renderSummary() {
         <div class="domain-bar-stats">
           <span class="pill ok">${dSum.online} en línea</span>
           ${dSum.warning ? `<span class="pill warning">${dSum.warning} atención</span>` : ''}
-          ${dSum.down ? `<span class="pill critical">${dSum.down} caídos</span>` : ''}
+          ${pendingDown ? `<span class="pill critical">${pendingDown} caídos pendientes</span>` : ''}
+          ${dSum.downAck ? `<span class="pill unknown">${dSum.downAck} leídos</span>` : ''}
           <span class="muted">${dSum.total} total</span>
         </div>
         <button class="small ghost" id="openDomainsBtn">Ver dominios →</button>
       </div>`;
-    $('#openDomainsBtn').onclick = () => { state.domStatus = dSum.down ? 'critical' : 'all'; switchTab('domains'); };
+    $('#openDomainsBtn').onclick = () => { state.domStatus = pendingDown ? 'critical' : 'all'; switchTab('domains'); };
   } else if (bar) {
     bar.classList.add('hidden');
   }
@@ -174,7 +266,11 @@ function renderSummary() {
     return `<div class="prov" data-provider="${id}"><div class="name"><span class="dot ${p?.status || 'unknown'}"></span>${label}</div>
       <div class="counts"><span>${p?.total || 0} recursos</span>${c.warning ? `<span style="color:var(--warning)">${c.warning} atención</span>` : ''}${c.critical ? `<span style="color:var(--critical)">${c.critical} críticos</span>` : ''}</div></div>`;
   }).join('');
-  $$('#providerCards .prov[data-provider]').forEach((el) => el.onclick = () => { state.provider = el.dataset.provider; switchTab('services'); });
+  $$('#providerCards .prov[data-provider]').forEach((el) => el.onclick = () => {
+    if (!canSeeServices()) return;
+    state.provider = el.dataset.provider;
+    switchTab('services');
+  });
 
   $('#attention').innerHTML = s.attention.length ? s.attention.map((r) => `
     <div class="row" data-id="${esc(r.id)}"><span class="dot ${r.status}"></span>
@@ -182,13 +278,27 @@ function renderSummary() {
       ${pill(r.status)}</div>`).join('') : '<div class="empty">Todo en orden ✨</div>';
   $$('#attention .row').forEach((el) => el.onclick = () => openResource(el.dataset.id));
 
-  $('#upcoming').innerHTML = s.upcomingPayments.length ? s.upcomingPayments.map(paymentRow).join('') : '<div class="empty">Sin cobros en los próximos 30 días</div>';
-  $$('#upcoming .row[data-id]').forEach((el) => el.onclick = () => openResource(el.dataset.id));
-  $('#monthly').innerHTML = monthlyText(s.monthlyEstimate);
+  const upPanel = $('#upcomingPanel');
+  if (s.canViewPayments) {
+    upPanel.classList.remove('hidden');
+    $('#upcomingTitle').innerHTML = s.paymentsScope === 'domains'
+      ? 'Próximos pagos de dominios <small>30 días</small>'
+      : 'Próximos pagos <small>30 días</small>';
+    $('#upcoming').innerHTML = s.upcomingPayments.length
+      ? s.upcomingPayments.map(paymentRow).join('')
+      : '<div class="empty">Sin cobros en los próximos 30 días</div>';
+    $$('#upcoming .row[data-id]').forEach((el) => el.onclick = () => openResource(el.dataset.id));
+    $('#monthly').innerHTML = monthlyText(s.monthlyEstimate);
+  } else {
+    upPanel.classList.remove('hidden');
+    $('#upcomingTitle').innerHTML = 'Próximos pagos <small>Acceso restringido</small>';
+    $('#upcoming').innerHTML = '<div class="empty">Tu cuenta no tiene permiso para ver fechas de pago. Solicita acceso al administrador.</div>';
+    $('#monthly').innerHTML = '';
+  }
 
   $('#runs').innerHTML = s.runs.length ? s.runs.map((r) => `<div class="run" title="${esc(r.errors.join('\n'))}">
     <span class="dot ${r.ok ? 'ok' : 'warning'}"></span>${PROVIDERS[r.provider] || r.provider} · ${r.count} · ${ago(r.last_run)}${r.ok ? '' : ' · con errores'}</div>`).join('')
-    : '<span class="muted">Aún no hay ejecuciones. Revisa tu .env y presiona Actualizar.</span>';
+    : '<span class="muted">Aún no hay ejecuciones.</span>';
 }
 
 const monthlyText = (m) => {
@@ -205,6 +315,7 @@ function paymentRow(p) {
     <div class="right">${p.amount != null ? fmtMoney(p.amount, p.currency) : ''}<br><small>${days(p.daysLeft)}</small></div></div>`;
 }
 
+// ---------- Servicios ----------
 function renderServices() {
   const provs = ['all', ...new Set(state.resources.map((r) => r.provider))];
   $('#providerFilter').innerHTML = provs.map((p) =>
@@ -215,6 +326,7 @@ function renderServices() {
   const order = { critical: 0, warning: 1, unknown: 2, ok: 3 };
   const list = state.resources
     .filter((r) => state.provider === 'all' || r.provider === state.provider)
+    .filter((r) => state.svcStatus === 'all' || r.status === state.svcStatus)
     .filter((r) => !q || `${r.name} ${r.kind} ${r.plan || ''} ${r.statusText}`.toLowerCase().includes(q))
     .sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
 
@@ -233,6 +345,7 @@ function renderServices() {
   $$('#resourceGrid .card').forEach((el) => el.onclick = () => openResource(el.dataset.id));
 }
 
+// ---------- Pagos y Calendario ----------
 function payTypePill(cat) {
   return `<span class="type-tag ${esc(cat || 'other')}">${esc(PAY_TYPE[cat] || 'Otro')}</span>`;
 }
@@ -244,7 +357,7 @@ function payDomainCell(p) {
 }
 
 function payActionsCell(p) {
-  if (p.source === 'manual') {
+  if (p.source === 'manual' && canManagePayments()) {
     return `<button class="small" data-paid="${p.manualId}" data-stop>Pagado</button> <button class="small ghost" data-edit="${p.manualId}" data-stop>Editar</button> <button class="small ghost" data-del="${p.manualId}" data-stop>✕</button>`;
   }
   return p.dashboardUrl ? `<a href="${esc(p.dashboardUrl)}" target="_blank" rel="noopener" data-stop>Abrir ↗</a>` : '';
@@ -253,15 +366,15 @@ function payActionsCell(p) {
 function paymentTableRow(p) {
   const rowClick = p.resourceId ? `data-open-res="${esc(p.resourceId)}" class="clickable-row"` : '';
   return `<tr ${rowClick}>
-    <td class="num">${fmtDate(p.dueDate)}<br><small>${days(p.daysLeft)}</small></td>
-    <td>${payTypePill(p.category)}</td>
-    <td>${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</td>
-    <td><strong>${esc(p.service || p.name)}</strong>${p.note ? `<br><small>${esc(p.note)}</small>` : ''}</td>
-    <td>${payDomainCell(p)}</td>
-    <td>${pill(p.state, BILLING[p.state])}</td>
-    <td class="num">${p.amount != null ? fmtMoney(p.amount, p.currency) : '—'}${p.monthToDate != null ? `<br><small>mes: ${fmtMoney(p.monthToDate, p.currency)}</small>` : ''}</td>
-    <td>${p.autoRenew == null ? '—' : p.autoRenew ? 'Automática' : 'Manual'}</td>
-    <td class="num">${payActionsCell(p)}</td>
+    <td class="num" data-label="Fecha">${fmtDate(p.dueDate)}<br><small>${days(p.daysLeft)}</small></td>
+    <td data-label="Tipo">${payTypePill(p.category)}</td>
+    <td data-label="Proveedor">${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</td>
+    <td data-label="Servicio"><strong>${esc(p.service || p.name)}</strong>${p.note ? `<br><small>${esc(p.note)}</small>` : ''}</td>
+    <td data-label="Dominio">${payDomainCell(p)}</td>
+    <td data-label="Estado">${pill(p.state, BILLING[p.state])}</td>
+    <td class="num" data-label="Monto">${p.amount != null ? fmtMoney(p.amount, p.currency) : '—'}${p.monthToDate != null ? `<br><small>mes: ${fmtMoney(p.monthToDate, p.currency)}</small>` : ''}</td>
+    <td data-label="Renovación">${p.autoRenew == null ? '—' : p.autoRenew ? 'Automática' : 'Manual'}</td>
+    <td class="num card-actions-cell" data-label="">${payActionsCell(p)}</td>
   </tr>`;
 }
 
@@ -296,19 +409,23 @@ function bindPaymentActions(root = document) {
 }
 
 async function loadPayments() {
+  if (!canSeeDomainPayments()) return;
   state.paymentsData = await api('/api/payments');
   renderPayments();
 }
 
 function renderPayments() {
+  if (!canSeeDomainPayments()) return;
   if (!state.paymentsData) { loadPayments(); return; }
-  const { items: allItems, monthlyEstimate } = state.paymentsData;
+  const { items: allItems, monthlyEstimate, scope } = state.paymentsData;
 
-  // Aplicar filtros (proveedor, tipo y búsqueda)
+  $('#paymentsScopeBanner').classList.toggle('hidden', scope !== 'domains');
+  $('#payTypeFilter').classList.toggle('hidden', scope === 'domains');
+
   const q = state.payQ.toLowerCase();
   const filtered = allItems.filter((p) => {
     if (state.payProvider !== 'all' && p.provider !== state.payProvider) return false;
-    if (state.payType !== 'all' && (p.category || 'other') !== state.payType) return false;
+    if (scope !== 'domains' && state.payType !== 'all' && (p.category || 'other') !== state.payType) return false;
     if (q) {
       const hay = `${p.name} ${p.service || ''} ${p.domain || ''} ${p.provider} ${PAY_TYPE[p.category] || ''} ${p.note || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -316,7 +433,6 @@ function renderPayments() {
     return true;
   });
 
-  // KPIs
   const curMonthPrefix = `${state.calYear}-${String(state.calMonth + 1).padStart(2, '0')}`;
   const monthItems = filtered
     .filter((p) => (dateKey(p.dueDate) || '').startsWith(curMonthPrefix))
@@ -364,21 +480,18 @@ function renderPayments() {
     }
   };
 
-  // Actualizar chips de vista
   $$('#paymentViewTabs .chip').forEach((b) => b.classList.toggle('active', b.dataset.pv === state.payView));
   $('#paymentsCalendarWrap').classList.toggle('hidden', state.payView !== 'calendar');
   $('#paymentsAgendaWrap').classList.toggle('hidden', state.payView !== 'agenda');
   $('#paymentsTablePanel').classList.toggle('hidden', state.payView === 'agenda');
   $('#paymentsMonthly').innerHTML = monthlyText(monthlyEstimate);
 
-  // ---- Vista 1: Calendario mensual ----
   if (state.payView === 'calendar') {
     const y = state.calYear;
     const m = state.calMonth;
     $('#calMonthTitle').textContent = monthLabel(y, m);
     $('#calMonthSummary').innerHTML = `${monthItems.length} pago(s) · ${formatTotals(monthTotals)}`;
 
-    // Selector rápido de meses con pagos
     const monthCounts = new Map();
     for (const p of filtered) {
       const dk = dateKey(p.dueDate);
@@ -394,7 +507,6 @@ function renderPayments() {
       return `<option value="${mk}" ${sel}>${esc(monthLabel(yy, mm - 1))} (${monthCounts.get(mk)})</option>`;
     }).join('');
 
-    // Mapa de pagos por día YYYY-MM-DD
     const byDay = new Map();
     for (const p of monthItems) {
       const dk = dateKey(p.dueDate);
@@ -404,7 +516,7 @@ function renderPayments() {
     }
 
     const firstDay = new Date(y, m, 1);
-    const startOffset = (firstDay.getDay() + 6) % 7; // Lunes = 0 .. Domingo = 6
+    const startOffset = (firstDay.getDay() + 6) % 7;
     const daysInMonth = new Date(y, m + 1, 0).getDate();
     const today = todayKey();
     const cells = [];
@@ -434,7 +546,6 @@ function renderPayments() {
       renderPayments();
     });
 
-    // Panel lateral (día seleccionado o todo el mes)
     const showDay = state.calSelectedDay && state.calSelectedDay.startsWith(curMonthPrefix);
     const sideItems = showDay ? (byDay.get(state.calSelectedDay) || []) : monthItems;
     $('#calShowMonth').classList.toggle('hidden', !showDay);
@@ -464,15 +575,13 @@ function renderPayments() {
       : `<div class="empty">${showDay ? 'No hay pagos programados este día.' : 'No hay pagos en este mes para el filtro actual.'}</div>`;
     bindPaymentActions($('#calSideList'));
 
-    // Tabla inferior: muestra los pagos del mes actual (con todas las columnas pedidas)
     $('#paymentsTableTitle').textContent = `Detalle de ${monthLabel(y, m)} (${monthItems.length})`;
     $('#paymentsTable tbody').innerHTML = monthItems.length
       ? monthItems.map(paymentTableRow).join('')
-      : '<tr><td colspan="9" class="empty">Sin pagos en este mes. Usa las flechas ◀ ▶ o el selector para ir a otro mes.</td></tr>';
+      : '<tr><td colspan="9" class="empty">Sin pagos en este mes. Usa ◀ ▶ o el selector para ir a otro mes.</td></tr>';
     bindPaymentActions($('#paymentsTable'));
   }
 
-  // ---- Vista 2: Agenda cronológica agrupada por mes ----
   if (state.payView === 'agenda') {
     const dated = filtered
       .filter((p) => dateKey(p.dueDate))
@@ -492,16 +601,17 @@ function renderPayments() {
           <h2>${esc(monthLabel(yy, mm - 1))} <small>${list.length} pago(s)</small></h2>
           <div class="monthly inline">${formatTotals(tots)}</div>
         </div>
-        <table class="table">
-          <thead><tr><th>Fecha</th><th>Tipo</th><th>Proveedor</th><th>Servicio</th><th>Dominio</th><th>Estado</th><th>Monto</th><th>Renovación</th><th></th></tr></thead>
-          <tbody>${list.map(paymentTableRow).join('')}</tbody>
-        </table>
+        <div class="table-wrap">
+          <table class="table responsive-cards">
+            <thead><tr><th>Fecha</th><th>Tipo</th><th>Proveedor</th><th>Servicio</th><th>Dominio</th><th>Estado</th><th>Monto</th><th>Renovación</th><th></th></tr></thead>
+            <tbody>${list.map(paymentTableRow).join('')}</tbody>
+          </table>
+        </div>
       </div>`;
     }).join('') : '<div class="panel"><div class="empty">Sin pagos con fecha para este filtro</div></div>';
     bindPaymentActions(wrap);
   }
 
-  // ---- Vista 3: Todos los pagos (incluye sin fecha) ----
   if (state.payView === 'all') {
     $('#paymentsTableTitle').textContent = `Todos los pagos y cuentas (${filtered.length})`;
     $('#paymentsTable tbody').innerHTML = filtered.length
@@ -511,20 +621,120 @@ function renderPayments() {
   }
 }
 
-async function renderIncidents() {
-  const list = await api('/api/incidents');
-  $('#incidentList').innerHTML = list.length ? list.map((i) => `
-    <div class="row" data-id="${esc(i.resource_id)}"><span class="dot ${i.resolved_at ? 'ok' : i.severity}"></span>
-      <div class="main"><div>${esc(i.name)} <small>· ${PROVIDERS[i.provider] || i.provider}</small></div><small>${esc(i.message)}</small></div>
-      <div class="right"><small>${fmtDate(i.opened_at)} ${new Date(i.opened_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</small><br>
-      ${i.resolved_at ? `<small>resuelto ${ago(i.resolved_at)}</small>` : pill(i.severity, 'Abierto')}</div></div>`).join('')
-    : '<div class="empty">Sin incidentes registrados</div>';
-  $$('#incidentList .row').forEach((el) => el.onclick = () => openResource(el.dataset.id));
+// ---------- Incidentes ----------
+async function loadIncidents() {
+  state.incidents = await api('/api/incidents');
+  renderIncidents();
 }
 
-// ---------- dominios (Hostinger y Vercel) ----------
-const DOM_STATUS = { ok: 'En línea', warning: 'Atención', critical: 'Caído', unknown: 'Sin datos' };
+function renderIncidents() {
+  const list = state.incidents || [];
+  const pending = list.filter((i) => !i.resolved_at && !i.read_at);
+  const read = list.filter((i) => !i.resolved_at && !!i.read_at);
+  const resolved = list.filter((i) => !!i.resolved_at);
 
+  const badge = $('#incBadge');
+  if (badge) {
+    badge.textContent = pending.length;
+    badge.classList.toggle('hidden', !pending.length);
+  }
+
+  const markAllBtn = $('#markAllReadBtn');
+  if (markAllBtn) {
+    markAllBtn.disabled = !pending.length;
+    markAllBtn.classList.toggle('hidden', !pending.length && state.incFilter !== 'pending');
+  }
+
+  const chips = [
+    { k: 'pending', l: `Pendientes (${pending.length})` },
+    { k: 'read', l: `Leídos (${read.length})` },
+    { k: 'resolved', l: `Resueltos (${resolved.length})` },
+    { k: 'all', l: `Todos (${list.length})` },
+  ];
+  $('#incidentFilter').innerHTML = chips.map((c) =>
+    `<button class="chip ${state.incFilter === c.k ? 'active' : ''}" data-if="${c.k}">${c.l}</button>`).join('');
+  $$('#incidentFilter .chip').forEach((b) => b.onclick = () => { state.incFilter = b.dataset.if; renderIncidents(); });
+
+  const q = state.incQ.toLowerCase();
+  const base = state.incFilter === 'pending' ? pending
+    : state.incFilter === 'read' ? read
+    : state.incFilter === 'resolved' ? resolved : list;
+  const filtered = q
+    ? base.filter((i) => `${i.name} ${i.provider} ${i.message} ${i.read_by || ''}`.toLowerCase().includes(q))
+    : base;
+
+  const titles = {
+    pending: `Incidentes pendientes (${filtered.length})`,
+    read: `Incidentes marcados como leídos (${filtered.length})`,
+    resolved: `Incidentes resueltos (${filtered.length})`,
+    all: `Todos los incidentes (${filtered.length})`,
+  };
+  $('#incidentsTitle').textContent = titles[state.incFilter] || 'Incidentes';
+
+  const emptyMsg = state.incFilter === 'pending'
+    ? 'No hay incidentes pendientes sin leer ✨'
+    : 'Sin incidentes en esta vista';
+
+  $('#incidentList').innerHTML = filtered.length ? filtered.map((i) => {
+    const isResolved = !!i.resolved_at;
+    const isRead = !!i.read_at;
+    const dotClass = isResolved ? 'ok' : i.severity;
+    const statusBadge = isResolved
+      ? `<small class="muted">resuelto ${ago(i.resolved_at)}</small>`
+      : isRead
+        ? `${pill('unknown', 'Leído')} <small class="muted">${i.read_by ? `por ${esc(i.read_by)}` : ''}</small>`
+        : pill(i.severity, 'Pendiente');
+    const actionBtn = isResolved
+      ? ''
+      : isRead
+        ? `<button class="small ghost" data-inc-unread="${i.id}" data-stop title="Volver a pendientes">↩ Pendiente</button>`
+        : `<button class="small ghost" data-inc-read="${i.id}" data-stop title="Marcar como leído">✓ Leído</button>`;
+
+    return `<div class="row inc-row ${isRead ? 'is-read' : ''}" data-id="${esc(i.resource_id)}">
+      <span class="dot ${dotClass}"></span>
+      <div class="main">
+        <div class="inc-title-line">${esc(i.name)} <span class="prov-tag ${esc(i.provider)}">${PROVIDERS[i.provider] || esc(i.provider)}</span></div>
+        <small>${esc(i.message)}</small>
+      </div>
+      <div class="inc-right">
+        <div class="right">
+          <small>${fmtDate(i.opened_at)} ${new Date(i.opened_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</small><br>
+          ${statusBadge}
+        </div>
+        ${actionBtn}
+      </div>
+    </div>`;
+  }).join('') : `<div class="empty">${emptyMsg}</div>`;
+
+  $$('#incidentList [data-stop]').forEach((el) => el.onclick = (e) => e.stopPropagation());
+  $$('#incidentList .row').forEach((el) => el.onclick = () => openResource(el.dataset.id));
+  $$('#incidentList [data-inc-read]').forEach((btn) => btn.onclick = async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    try {
+      await api(`/api/incidents/${btn.dataset.incRead}/read`, { method: 'POST', body: { read: true } });
+      await loadIncidents();
+      toast('Marcado como leído');
+    } catch (err) {
+      toast(err.message || 'No se pudo marcar');
+      btn.disabled = false;
+    }
+  });
+  $$('#incidentList [data-inc-unread]').forEach((btn) => btn.onclick = async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    try {
+      await api(`/api/incidents/${btn.dataset.incUnread}/read`, { method: 'POST', body: { read: false } });
+      await loadIncidents();
+      toast('Movido a pendientes');
+    } catch (err) {
+      toast(err.message || 'No se pudo actualizar');
+      btn.disabled = false;
+    }
+  });
+}
+
+// ---------- Dominios (Hostinger y Vercel) ----------
 function sslBadge(d) {
   if (d.sslDays == null) return '<span class="muted">—</span>';
   if (d.sslDays < 0) return pill('critical', `Vencido (${-d.sslDays} d)`);
@@ -533,14 +743,18 @@ function sslBadge(d) {
 }
 
 async function loadDomains() {
+  if (!canSeeDomains()) return;
   state.domains = await api('/api/domains');
   renderDomains();
 }
 
 function renderDomains() {
+  if (!canSeeDomains()) return;
   const data = state.domains;
   if (!data) { loadDomains(); return; }
-  const { summary: s, items } = data;
+  const { summary: s, items, canViewDomainPayments: showPay } = data;
+
+  $('#domPayColHead').classList.toggle('hidden', !showPay);
 
   const meta = $('#domainMeta');
   if (meta) {
@@ -554,16 +768,30 @@ function renderDomains() {
     checkBtn.textContent = s.running ? '⏳ Verificando…' : '↻ Verificar dominios';
   }
 
+  const pendingDownTotal = s.downPending ?? s.down ?? 0;
+  const domBadge = $('#domBadge');
+  if (domBadge) {
+    domBadge.textContent = pendingDownTotal;
+    domBadge.classList.toggle('hidden', !pendingDownTotal);
+  }
+
   const kpiCards = [
-    { key: 'all', label: 'Total dominios', val: s.total, dot: 'unknown' },
-    { key: 'ok', label: 'En línea', val: s.online, dot: 'ok' },
-    { key: 'warning', label: 'Atención', val: s.warning, dot: 'warning' },
-    { key: 'critical', label: 'Caídos / Error', val: s.down, dot: 'critical' },
+    { key: 'all', label: 'Total dominios', val: s.total, dot: 'unknown', sub: '' },
+    { key: 'ok', label: 'En línea', val: s.online, dot: 'ok', sub: '' },
+    { key: 'warning', label: 'Atención', val: s.warning, dot: 'warning', sub: '' },
+    {
+      key: 'critical',
+      label: 'Caídos pendientes',
+      val: pendingDownTotal,
+      dot: 'critical',
+      sub: s.downAck ? `${s.downAck} marcados como leídos` : '',
+    },
   ];
   $('#domainKpis').innerHTML = kpiCards.map((k) => `
     <div class="kpi clickable ${state.domStatus === k.key ? 'active' : ''}" data-ds="${k.key}">
       <div class="l"><span class="dot ${k.dot}"></span>${k.label}</div>
       <div class="v">${k.val}</div>
+      ${k.sub ? `<small class="muted">${k.sub}</small>` : ''}
     </div>`).join('');
   $$('#domainKpis .kpi').forEach((el) => el.onclick = () => {
     state.domStatus = state.domStatus === el.dataset.ds ? 'all' : el.dataset.ds;
@@ -582,18 +810,18 @@ function renderDomains() {
   $$('#domainProviderFilter .chip').forEach((b) => b.onclick = () => { state.domProvider = b.dataset.dp; renderDomains(); });
 
   const vercelAppCount = items.filter((d) => !d.isCustomDomain).length;
-  const typeChips = [
-    { k: 'all', l: 'Todos' },
-    { k: 'custom', l: `Dominios propios (${s.custom})` },
-    ...(vercelAppCount ? [{ k: 'vercelapp', l: `.vercel.app (${vercelAppCount})` }] : []),
-  ];
-  $('#domainTypeFilter').innerHTML = typeChips.map((c) =>
-    `<button class="chip ${state.domType === c.k ? 'active' : ''}" data-dt="${c.k}">${c.l}</button>`).join('');
-  $$('#domainTypeFilter .chip').forEach((b) => b.onclick = () => { state.domType = b.dataset.dt; renderDomains(); });
+  const typeSel = $('#domainTypeFilter');
+  if (typeSel) {
+    typeSel.innerHTML = `
+      <option value="all">Todos los tipos (${s.total})</option>
+      <option value="custom">Dominios propios (${s.custom})</option>
+      ${vercelAppCount ? `<option value="vercelapp">.vercel.app (${vercelAppCount})</option>` : ''}`;
+    typeSel.value = state.domType;
+  }
 
+  // Conteos de estado respetando los filtros activos de plataforma, tipo y búsqueda
   const q = state.domQ.toLowerCase();
-  const filtered = items.filter((d) => {
-    if (state.domStatus !== 'all' && d.status !== state.domStatus) return false;
+  const baseMatches = items.filter((d) => {
     if (state.domProvider === 'both' && !(d.providers.includes('hostinger') && d.providers.includes('vercel'))) return false;
     if ((state.domProvider === 'hostinger' || state.domProvider === 'vercel') && !d.providers.includes(state.domProvider)) return false;
     if (state.domType === 'custom' && !d.isCustomDomain) return false;
@@ -605,6 +833,42 @@ function renderDomains() {
     return true;
   });
 
+  const stCounts = { all: baseMatches.length, ok: 0, warning: 0, critical: 0, ack: 0 };
+  for (const d of baseMatches) {
+    if (d.status === 'critical') {
+      if (d.acknowledgedAt) stCounts.ack++;
+      else stCounts.critical++;
+    } else if (stCounts[d.status] !== undefined) {
+      stCounts[d.status]++;
+    }
+  }
+  const statusChips = [
+    { k: 'all', l: `Todos (${stCounts.all})`, dot: '' },
+    { k: 'ok', l: `En línea (${stCounts.ok})`, dot: 'ok' },
+    { k: 'warning', l: `Atención (${stCounts.warning})`, dot: 'warning' },
+    { k: 'critical', l: `Caídos pendientes (${stCounts.critical})`, dot: 'critical' },
+    ...(stCounts.ack || state.domStatus === 'ack' ? [{ k: 'ack', l: `Caídos leídos (${stCounts.ack})`, dot: 'unknown' }] : []),
+  ];
+  $('#domainStatusFilter').innerHTML = statusChips.map((c) =>
+    `<button class="chip chip-status ${state.domStatus === c.k ? 'active' : ''}" data-ds-chip="${c.k}">${c.dot ? `<span class="dot ${c.dot}"></span>` : ''}${c.l}</button>`).join('');
+  $$('#domainStatusFilter .chip').forEach((b) => b.onclick = () => {
+    state.domStatus = b.dataset.dsChip;
+    renderDomains();
+  });
+
+  const ackAllBtn = $('#ackAllDownBtn');
+  if (ackAllBtn) {
+    ackAllBtn.classList.toggle('hidden', pendingDownTotal === 0);
+  }
+
+  const filtered = baseMatches.filter((d) => {
+    if (state.domStatus === 'all') return true;
+    if (state.domStatus === 'critical') return d.status === 'critical' && !d.acknowledgedAt;
+    if (state.domStatus === 'ack') return d.status === 'critical' && !!d.acknowledgedAt;
+    return d.status === state.domStatus;
+  });
+
+  const colSpan = showPay ? 8 : 7;
   const tbody = $('#domainsTable tbody');
   tbody.innerHTML = filtered.length ? filtered.map((d) => {
     const projectNames = d.sources.filter((x) => x.kind === 'project').map((x) => x.resourceName);
@@ -617,34 +881,72 @@ function renderDomains() {
     const codeLabel = d.httpStatus ? `HTTP ${d.httpStatus}` : (d.errorCode || '');
     const extraReasons = d.reasons.filter((r) => r !== d.diagnosis).slice(0, 2);
     const latClass = d.latencyMs != null && d.latencyMs > 1500 ? 'style="color:var(--warning)"' : '';
-    return `<tr class="dom-row ${d.status}" data-host="${esc(d.host)}">
-      <td>
+    const payCell = showPay
+      ? `<td class="num" data-label="Fecha de pago">${d.payment?.dueDate ? `${fmtDate(d.payment.dueDate)}<br><small>${days(d.payment.daysLeft)}${d.payment.autoRenew != null ? (d.payment.autoRenew ? ' · auto' : ' · manual') : ''}</small>` : '<span class="muted">—</span>'}</td>`
+      : '';
+    const isAck = d.status === 'critical' && !!d.acknowledgedAt;
+    const ackBtn = d.status === 'critical'
+      ? (isAck
+        ? `<button class="small ghost" data-dom-unack="${esc(d.host)}" data-stop title="Volver a pendientes">↩</button>`
+        : `<button class="small ghost" data-dom-ack="${esc(d.host)}" data-stop title="Marcar caído como leído">✓ Leído</button>`)
+      : '';
+    return `<tr class="dom-row ${d.status} ${isAck ? 'is-read' : ''}" data-host="${esc(d.host)}">
+      <td class="card-primary-cell" data-label="Dominio">
         <div class="dom-name">
-          <span class="dot ${d.status}"></span>
+          <span class="dot ${isAck ? 'unknown' : d.status}"></span>
           <strong>${esc(d.host)}</strong>
           <a href="${esc(d.url)}" target="_blank" rel="noopener" class="ext-link" title="Abrir sitio" data-stop>↗</a>
         </div>
         ${subParts.length ? `<small class="dom-sub">${esc(subParts.join(' · '))}</small>` : ''}
       </td>
-      <td><div class="prov-tags">${provTags}</div></td>
-      <td>
-        ${pill(d.status, DOM_STATUS[d.status] || d.status)}
+      <td data-label="Plataforma"><div class="prov-tags">${provTags}</div></td>
+      <td data-label="Estado">
+        ${isAck ? pill('unknown', 'Caído · Leído') : pill(d.status, DOM_STATUS[d.status] || d.status)}
         ${codeLabel ? `<br><small class="muted">${esc(codeLabel)}</small>` : ''}
       </td>
-      <td class="diag">
+      <td class="diag" data-label="Diagnóstico">
         <div>${esc(d.diagnosis)}</div>
         ${extraReasons.length ? `<small>${esc(extraReasons.join(' · '))}</small>` : ''}
+        ${isAck && d.acknowledgedBy ? `<small>Leído por ${esc(d.acknowledgedBy)}</small>` : ''}
       </td>
-      <td class="num" ${latClass}>${d.latencyMs != null ? `${fmtNum(d.latencyMs, 0)} ms` : '—'}</td>
-      <td class="num">${sslBadge(d)}</td>
-      <td class="num">
-        <button class="small ghost" data-recheck="${esc(d.host)}" data-stop title="Verificar este dominio ahora">↻</button>
+      ${payCell}
+      <td class="num" data-label="Latencia" ${latClass}>${d.latencyMs != null ? `${fmtNum(d.latencyMs, 0)} ms` : '—'}</td>
+      <td class="num" data-label="SSL">${sslBadge(d)}</td>
+      <td class="num card-actions-cell" data-label="">
+        <div class="dom-actions">
+          ${ackBtn}
+          ${canRefresh() ? `<button class="small ghost" data-recheck="${esc(d.host)}" data-stop title="Verificar este dominio ahora">↻</button>` : ''}
+        </div>
       </td>
     </tr>`;
-  }).join('') : `<tr><td colspan="7" class="empty">${s.running ? 'Verificando dominios de Hostinger y Vercel…' : 'Sin dominios para este filtro'}</td></tr>`;
+  }).join('') : `<tr><td colspan="${colSpan}" class="empty">${s.running ? 'Verificando dominios de Hostinger y Vercel…' : 'Sin dominios para este filtro'}</td></tr>`;
 
   $$('#domainsTable [data-stop]').forEach((el) => el.onclick = (e) => e.stopPropagation());
   $$('#domainsTable tr[data-host]').forEach((tr) => tr.onclick = () => openDomain(tr.dataset.host));
+  $$('#domainsTable [data-dom-ack]').forEach((btn) => btn.onclick = async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    try {
+      await api(`/api/domains/${encodeURIComponent(btn.dataset.domAck)}/ack`, { method: 'POST', body: { read: true } });
+      await Promise.all([loadDomains(), loadIncidents()]);
+      toast(`${btn.dataset.domAck} marcado como leído`);
+    } catch (err) {
+      toast(err.message || 'No se pudo marcar');
+      btn.disabled = false;
+    }
+  });
+  $$('#domainsTable [data-dom-unack]').forEach((btn) => btn.onclick = async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    try {
+      await api(`/api/domains/${encodeURIComponent(btn.dataset.domUnack)}/ack`, { method: 'POST', body: { read: false } });
+      await Promise.all([loadDomains(), loadIncidents()]);
+      toast(`${btn.dataset.domUnack} movido a pendientes`);
+    } catch (err) {
+      toast(err.message || 'No se pudo actualizar');
+      btn.disabled = false;
+    }
+  });
   $$('#domainsTable [data-recheck]').forEach((btn) => btn.onclick = async (e) => {
     e.stopPropagation();
     const host = btn.dataset.recheck;
@@ -665,20 +967,37 @@ function renderDomains() {
 async function openDomain(host, hours = 24) {
   const d = await api(`/api/domains/${encodeURIComponent(host)}?hours=${hours}`);
   const provTags = d.providers.map((p) => `<span class="prov-tag ${p}">${PROVIDERS[p]}</span>`).join(' ');
+  const payBlock = d.canViewDomainPayments && d.payment
+    ? `<div class="panel">
+        <h2>Fecha de pago y renovación</h2>
+        <dl class="kv">
+          <dt>Próximo cobro / venc.</dt><dd><strong>${fmtDate(d.payment.dueDate)}</strong> (${days(d.payment.daysLeft)})</dd>
+          ${d.payment.expiresAt && d.payment.expiresAt.slice(0, 10) !== (d.payment.dueDate || '').slice(0, 10) ? `<dt>Dominio vence</dt><dd>${fmtDate(d.payment.expiresAt)}</dd>` : ''}
+          <dt>Estado</dt><dd>${pill(d.payment.state, BILLING[d.payment.state])}</dd>
+          ${d.payment.amount != null ? `<dt>Monto</dt><dd><b>${fmtMoney(d.payment.amount, d.payment.currency)}</b></dd>` : ''}
+          ${d.payment.autoRenew != null ? `<dt>Renovación</dt><dd>${d.payment.autoRenew ? 'Automática ✓' : 'Manual'}</dd>` : ''}
+        </dl>
+      </div>`
+    : '';
+
   $('#drawerBody').innerHTML = `
     <div>
       <small>Monitor de dominio · ${provTags}</small>
       <h3>${esc(d.host)}</h3>
     </div>
     <div class="drawer-status-row">
-      ${pill(d.status, `${DOM_STATUS[d.status] || d.status}${d.httpStatus ? ` · HTTP ${d.httpStatus}` : ''}`)}
-      <button class="small ghost" id="drawerRecheckBtn">↻ Verificar ahora</button>
+      ${pill(d.status, `${DOM_STATUS[d.status] || d.status}${d.httpStatus ? ` · HTTP ${d.httpStatus}` : ''}${d.acknowledgedAt ? ' · Leído' : ''}`)}
+      <div class="toolbar-group">
+        ${d.status === 'critical' ? `<button class="small ghost" id="drawerAckBtn">${d.acknowledgedAt ? '↩ Pendiente' : '✓ Marcar leído'}</button>` : ''}
+        ${canRefresh() ? '<button class="small ghost" id="drawerRecheckBtn">↻ Verificar ahora</button>' : ''}
+      </div>
     </div>
     <div class="panel">
       <h2>Diagnóstico</h2>
       <p style="margin:0 0 8px"><strong>${esc(d.diagnosis)}</strong></p>
       ${d.reasons?.length ? `<ul class="reasons">${d.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted" style="margin:0">Respondiendo normalmente sin incidencias.</p>'}
     </div>
+    ${payBlock}
     <div class="range">${[24, 168, 720].map((h) => `<button class="small ${h === hours ? '' : 'ghost'}" data-dh="${h}">${h === 24 ? '24 h' : h === 168 ? '7 días' : '30 días'}</button>`).join('')}</div>
     <div class="panel chart-wrap">
       <div class="lbl"><span>Latencia HTTP</span><b>${d.latencyMs != null ? `${fmtNum(d.latencyMs, 0)} ms` : '—'}</b></div>
@@ -715,17 +1034,154 @@ async function openDomain(host, hours = 24) {
   $$('#drawerBody [data-dh]').forEach((b) => b.onclick = () => openDomain(host, Number(b.dataset.dh)));
   $$('#drawerBody [data-stop]').forEach((el) => el.onclick = (e) => e.stopPropagation());
   $$('#drawerBody [data-src-id]').forEach((el) => el.onclick = () => openResource(el.dataset.srcId));
-  $('#drawerRecheckBtn').onclick = async () => {
-    const btn = $('#drawerRecheckBtn');
-    btn.disabled = true; btn.textContent = '⏳ Verificando…';
-    await api(`/api/domains/${encodeURIComponent(host)}/check`, { method: 'POST' });
-    await Promise.all([openDomain(host, hours), loadDomains()]);
-    toast(`Dominio ${host} actualizado`);
-  };
+  const ackBtn = $('#drawerAckBtn');
+  if (ackBtn) {
+    ackBtn.onclick = async () => {
+      ackBtn.disabled = true;
+      const nextRead = !d.acknowledgedAt;
+      await api(`/api/domains/${encodeURIComponent(host)}/ack`, { method: 'POST', body: { read: nextRead } });
+      await Promise.all([openDomain(host, hours), loadDomains(), loadIncidents()]);
+      toast(nextRead ? `${host} marcado como leído` : `${host} movido a pendientes`);
+    };
+  }
+  const reBtn = $('#drawerRecheckBtn');
+  if (reBtn) {
+    reBtn.onclick = async () => {
+      reBtn.disabled = true; reBtn.textContent = '⏳ Verificando…';
+      await api(`/api/domains/${encodeURIComponent(host)}/check`, { method: 'POST' });
+      await Promise.all([openDomain(host, hours), loadDomains()]);
+      toast(`Dominio ${host} actualizado`);
+    };
+  }
   $('#drawer').classList.remove('hidden');
 }
 
-// ---------- detalle ----------
+// ---------- Usuarios y Permisos (Admin) ----------
+function permSwitch(uid, key, checked, disabled) {
+  return `<label class="switch">
+    <input type="checkbox" data-uid="${uid}" data-perm="${key}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+    <span class="slider"></span>
+  </label>`;
+}
+
+async function loadUsers() {
+  if (!isAdmin()) return;
+  state.users = await api('/api/users');
+  renderUsers();
+}
+
+function renderUsers() {
+  if (!isAdmin()) return;
+  const users = state.users || [];
+  const admins = users.filter((u) => u.role === 'admin').length;
+  const withDomPay = users.filter((u) => u.permissions?.view_domain_payments || u.role === 'admin').length;
+  const actives = users.filter((u) => u.active).length;
+
+  $('#userKpis').innerHTML = `
+    <div class="kpi"><div class="l"><span class="dot"></span>Total usuarios</div><div class="v">${users.length}</div></div>
+    <div class="kpi"><div class="l"><span class="dot ok"></span>Activos</div><div class="v">${actives}</div></div>
+    <div class="kpi"><div class="l"><span class="dot ok"></span>Con pagos de dominios</div><div class="v">${withDomPay}</div></div>
+    <div class="kpi"><div class="l"><span class="dot warning"></span>Administradores</div><div class="v">${admins}</div></div>`;
+
+  const tbody = $('#usersTable tbody');
+  tbody.innerHTML = users.map((u) => {
+    const isSelf = u.id === state.user?.id;
+    const isAdm = u.role === 'admin';
+    const p = u.permissions || {};
+    return `<tr>
+      <td>
+        <div class="user-cell">
+          <span class="avatar">${esc(initialsOf(u.name))}</span>
+          <div>
+            <strong>${esc(u.name)} ${isSelf ? '<small>(tú)</small>' : ''}</strong>
+            <small>${esc(u.email)} · ${u.lastLoginAt ? `último acceso ${ago(u.lastLoginAt)}` : 'sin accesos aún'}</small>
+          </div>
+        </div>
+      </td>
+      <td>
+        <select class="small" data-role-uid="${u.id}" ${isSelf ? 'disabled title="No puedes cambiar tu propio rol"' : ''}>
+          <option value="member" ${u.role === 'member' ? 'selected' : ''}>Usuario</option>
+          <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+        </select>
+      </td>
+      <td>${permSwitch(u.id, 'view_domain_payments', p.view_domain_payments, isAdm)}</td>
+      <td>${permSwitch(u.id, 'view_all_payments', p.view_all_payments, isAdm)}</td>
+      <td>${permSwitch(u.id, 'manage_payments', p.manage_payments, isAdm)}</td>
+      <td>${permSwitch(u.id, 'view_domains', p.view_domains, isAdm)}</td>
+      <td>${permSwitch(u.id, 'view_services', p.view_services, isAdm)}</td>
+      <td>${permSwitch(u.id, 'trigger_refresh', p.trigger_refresh, isAdm)}</td>
+      <td>${permSwitch(u.id, '__active', u.active, isSelf)}</td>
+      <td class="num">
+        <button class="small ghost" data-pwd-uid="${u.id}" title="Cambiar contraseña">🔑</button>
+        ${!isSelf ? `<button class="small danger" data-del-uid="${u.id}" title="Eliminar usuario">✕</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+
+  $$('#usersTable [data-perm]').forEach((chk) => {
+    chk.onchange = async () => {
+      const uid = Number(chk.dataset.uid);
+      const key = chk.dataset.perm;
+      try {
+        if (key === '__active') {
+          await api(`/api/users/${uid}`, { method: 'PATCH', body: { active: chk.checked } });
+        } else {
+          await api(`/api/users/${uid}`, { method: 'PATCH', body: { permissions: { [key]: chk.checked } } });
+        }
+        toast('Permisos actualizados');
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || 'No se pudo actualizar');
+        await loadUsers();
+      }
+    };
+  });
+
+  $$('#usersTable [data-role-uid]').forEach((sel) => {
+    sel.onchange = async () => {
+      const uid = Number(sel.dataset.roleUid);
+      try {
+        await api(`/api/users/${uid}`, { method: 'PATCH', body: { role: sel.value } });
+        toast('Rol actualizado');
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || 'No se pudo cambiar el rol');
+        await loadUsers();
+      }
+    };
+  });
+
+  $$('#usersTable [data-pwd-uid]').forEach((btn) => {
+    btn.onclick = async () => {
+      const uid = Number(btn.dataset.pwdUid);
+      const pwd = prompt('Nueva contraseña (mínimo 6 caracteres):');
+      if (!pwd) return;
+      if (pwd.length < 6) { toast('Mínimo 6 caracteres'); return; }
+      try {
+        await api(`/api/users/${uid}`, { method: 'PATCH', body: { password: pwd } });
+        toast('Contraseña actualizada');
+      } catch (e) {
+        toast(e.message || 'Error al actualizar contraseña');
+      }
+    };
+  });
+
+  $$('#usersTable [data-del-uid]').forEach((btn) => {
+    btn.onclick = async () => {
+      const uid = Number(btn.dataset.delUid);
+      if (!confirm('¿Eliminar este usuario permanentemente?')) return;
+      try {
+        await api(`/api/users/${uid}`, { method: 'DELETE' });
+        toast('Usuario eliminado');
+        await loadUsers();
+      } catch (e) {
+        toast(e.message || 'No se pudo eliminar');
+      }
+    };
+  });
+}
+
+// ---------- Detalle de recurso ----------
 function sparkline(points, unit) {
   if (points.length < 2) return '<div class="empty">Aún no hay suficiente historial</div>';
   const W = 500, H = 90, P = 4;
@@ -738,7 +1194,7 @@ function sparkline(points, unit) {
   const area = `${d}L${X(x1)},${H - P}L${X(x0)},${H - P}Z`;
   const guide = unit === '%' ? `<line x1="${P}" x2="${W - P}" y1="${Y(80)}" y2="${Y(80)}" stroke="var(--warning)" stroke-dasharray="3 4" stroke-width="1"/>` : '';
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${guide}
-    <path d="${area}" fill="var(--accent)" opacity=".12"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
+    <path d="${area}" fill="var(--accent-2)" opacity=".15"/><path d="${d}" fill="none" stroke="var(--accent-2)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 async function openResource(id, hours = 24) {
@@ -770,16 +1226,50 @@ async function openResource(id, hours = 24) {
 $$('#drawer [data-close]').forEach((el) => el.onclick = () => $('#drawer').classList.add('hidden'));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawer').classList.add('hidden'); });
 
-// ---------- navegación / carga ----------
+const PAGE_TITLES = {
+  summary: 'Resumen general',
+  services: 'Servicios e infraestructura',
+  domains: 'Monitoreo de dominios',
+  payments: 'Calendario de pagos',
+  incidents: 'Incidentes y alertas',
+  users: 'Usuarios y permisos',
+};
+
+// ---------- Navegación y carga ----------
 function switchTab(tab) {
   state.tab = tab;
-  $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  $$('#tabs button[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $$('.tab').forEach((s) => s.classList.toggle('hidden', s.id !== `tab-${tab}`));
+  const pt = $('#pageTitle');
+  if (pt) pt.textContent = PAGE_TITLES[tab] || 'ALTUS Monitor';
+  setMobileMenu(false);
   render();
 }
-$$('#tabs button').forEach((b) => b.onclick = () => { if (b.dataset.tab === 'services') state.provider = 'all'; switchTab(b.dataset.tab); });
+$('#brandHome').onclick = () => switchTab('summary');
+$$('#tabs button[data-tab]').forEach((b) => b.onclick = () => { if (b.dataset.tab === 'services') state.provider = 'all'; switchTab(b.dataset.tab); });
 $('#search').oninput = (e) => { state.q = e.target.value; renderServices(); };
+$('#serviceStatusFilter').onchange = (e) => { state.svcStatus = e.target.value; renderServices(); };
+$('#domainTypeFilter').onchange = (e) => { state.domType = e.target.value; renderDomains(); };
 $('#domainSearch').oninput = (e) => { state.domQ = e.target.value; renderDomains(); };
+$('#ackAllDownBtn').onclick = async () => {
+  try {
+    const res = await api('/api/domains/ack-down', { method: 'POST' });
+    await Promise.all([loadDomains(), loadIncidents()]);
+    toast(`${res.updated ?? 0} dominio(s) caídos marcados como leídos`);
+  } catch (err) {
+    toast(err.message || 'No se pudieron marcar como leídos');
+  }
+};
+$('#incidentSearch').oninput = (e) => { state.incQ = e.target.value; renderIncidents(); };
+$('#markAllReadBtn').onclick = async () => {
+  try {
+    const res = await api('/api/incidents/read-all', { method: 'POST' });
+    await loadIncidents();
+    toast(`${res.updated ?? 0} incidente(s) marcados como leídos`);
+  } catch (err) {
+    toast(err.message || 'No se pudieron marcar como leídos');
+  }
+};
 $$('#paymentViewTabs .chip').forEach((b) => b.onclick = () => { state.payView = b.dataset.pv; renderPayments(); });
 $('#payProviderFilter').onchange = (e) => { state.payProvider = e.target.value; renderPayments(); };
 $('#payTypeFilter').onchange = (e) => { state.payType = e.target.value; renderPayments(); };
@@ -812,44 +1302,95 @@ $('#calJump').onchange = (e) => {
   renderPayments();
 };
 $('#calShowMonth').onclick = () => { state.calSelectedDay = null; renderPayments(); };
+
 $('#checkDomainsBtn').onclick = async () => {
-  await api('/api/domains/check', { method: 'POST' });
-  toast('Verificando dominios de Hostinger y Vercel…');
-  await loadDomains();
-  let tries = 0;
-  const poll = setInterval(async () => {
-    tries++;
+  try {
+    await api('/api/domains/check', { method: 'POST' });
+    toast('Verificando dominios de Hostinger y Vercel…');
     await loadDomains();
-    if (!state.domains?.summary?.running || tries >= 20) {
-      clearInterval(poll);
-      load();
-    }
-  }, 2500);
+    let tries = 0;
+    const poll = setInterval(async () => {
+      tries++;
+      await loadDomains();
+      if (!state.domains?.summary?.running || tries >= 20) {
+        clearInterval(poll);
+        load();
+      }
+    }, 2500);
+  } catch (e) {
+    toast(e.message || 'No se pudo iniciar la verificación');
+  }
 };
 
 async function load() {
-  [state.summary, state.resources, state.domains, state.paymentsData] = await Promise.all([
+  const reqs = [
     api('/api/summary'),
     api('/api/resources'),
-    api('/api/domains'),
-    api('/api/payments'),
-  ]);
+    canSeeDomains() ? api('/api/domains') : Promise.resolve(null),
+    canSeeDomainPayments() ? api('/api/payments') : Promise.resolve(null),
+    api('/api/incidents'),
+    isAdmin() ? api('/api/users') : Promise.resolve([]),
+  ];
+  [state.summary, state.resources, state.domains, state.paymentsData, state.incidents, state.users] = await Promise.all(reqs);
   render();
 }
+
 function render() {
   renderSummary();
-  if (state.tab === 'services') renderServices();
-  if (state.tab === 'domains') renderDomains();
-  if (state.tab === 'payments') renderPayments();
+  if (state.tab === 'services' && canSeeServices()) renderServices();
+  if (state.tab === 'domains' && canSeeDomains()) renderDomains();
+  if (state.tab === 'payments' && canSeeDomainPayments()) renderPayments();
   if (state.tab === 'incidents') renderIncidents();
+  if (state.tab === 'users' && isAdmin()) renderUsers();
 }
 
+function setRefreshBtnState(busy) {
+  const btn = $('#refreshBtn');
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.classList.toggle('is-busy', busy);
+  const label = btn.querySelector('span');
+  if (label) label.textContent = busy ? 'Actualizando…' : 'Actualizar';
+}
+
+let refreshPoll = null;
 $('#refreshBtn').onclick = async () => {
-  await api('/api/refresh', { method: 'POST' });
-  toast('Consultando proveedores…');
-  setTimeout(load, 6000);
+  try {
+    setRefreshBtnState(true);
+    await api('/api/refresh', { method: 'POST' });
+    toast('Actualizando proveedores y dominios…');
+    clearInterval(refreshPoll);
+    let tries = 0;
+    refreshPoll = setInterval(async () => {
+      tries++;
+      try {
+        await load();
+        if (!state.summary?.refreshing || tries >= 25) {
+          clearInterval(refreshPoll);
+          refreshPoll = null;
+          setRefreshBtnState(false);
+          toast('Datos actualizados ✓');
+        }
+      } catch {
+        clearInterval(refreshPoll);
+        refreshPoll = null;
+        setRefreshBtnState(false);
+      }
+    }, 3000);
+  } catch (e) {
+    setRefreshBtnState(false);
+    toast(e.message || 'No se pudo iniciar la actualización');
+  }
 };
-$('#logoutBtn').onclick = () => { localStorage.removeItem('im_token'); location.reload(); };
+
+$('#logoutBtn').onclick = async () => {
+  try { await api('/api/auth/logout', { method: 'POST', noRedirect: true }); } catch { /* noop */ }
+  state.token = '';
+  state.user = null;
+  localStorage.removeItem('im_token');
+  clearInterval(start.i);
+  showAuth('login');
+};
 
 $('#manualForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -864,26 +1405,144 @@ $('#manualForm').onsubmit = async (e) => {
   await loadPayments(); load();
 };
 
+$('#newUserRole').onchange = (e) => {
+  const isAdm = e.target.value === 'admin';
+  $$('#newUserPerms input[type="checkbox"]').forEach((c) => {
+    if (isAdm) c.checked = true;
+    c.disabled = isAdm;
+  });
+};
+
+$('#createUserForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    name: f.elements.name.value.trim(),
+    email: f.elements.email.value.trim(),
+    password: f.elements.password.value,
+    role: f.elements.role.value,
+    permissions: {
+      view_domain_payments: f.elements.view_domain_payments.checked,
+      view_all_payments: f.elements.view_all_payments.checked,
+      manage_payments: f.elements.manage_payments.checked,
+      view_domains: f.elements.view_domains.checked,
+      view_services: f.elements.view_services.checked,
+      trigger_refresh: f.elements.trigger_refresh.checked,
+    },
+  };
+  try {
+    await api('/api/users', { method: 'POST', body });
+    f.reset();
+    $$('#newUserPerms input[type="checkbox"]').forEach((c) => { c.disabled = false; });
+    toast('Usuario creado correctamente');
+    await loadUsers();
+  } catch (err) {
+    toast(err.message || 'No se pudo crear el usuario');
+  }
+};
+
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2600);
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2800);
 }
 
-function showLogin(err = '') {
-  $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); $('#loginError').textContent = err;
+// ---------- Pantalla de Auth (Login / Registro) ----------
+function setAuthMode(mode) {
+  const isReg = mode === 'register';
+  $('#showLoginTab').classList.toggle('active', !isReg);
+  $('#showRegisterTab').classList.toggle('active', isReg);
+  $('#loginForm').classList.toggle('hidden', isReg);
+  $('#registerForm').classList.toggle('hidden', !isReg);
+  $('#loginError').textContent = '';
+  $('#registerError').textContent = '';
 }
+$('#showLoginTab').onclick = () => setAuthMode('login');
+$('#showRegisterTab').onclick = () => setAuthMode('register');
+
+function showAuth(mode = 'login', err = '', hasUsers = true) {
+  $('#app').classList.add('hidden');
+  $('#authScreen').classList.remove('hidden');
+  $('#firstUserBanner').classList.toggle('hidden', hasUsers);
+  setAuthMode(mode);
+  if (err) {
+    if (mode === 'register') $('#registerError').textContent = err;
+    else $('#loginError').textContent = err;
+  }
+}
+
 $('#loginForm').onsubmit = async (e) => {
   e.preventDefault();
-  state.token = $('#tokenInput').value.trim();
-  localStorage.setItem('im_token', state.token);
-  start();
+  $('#loginError').textContent = '';
+  try {
+    const res = await api('/api/auth/login', {
+      method: 'POST',
+      noRedirect: true,
+      body: {
+        email: $('#loginEmail').value.trim(),
+        password: $('#loginPassword').value,
+      },
+    });
+    state.token = res.token;
+    state.user = res.user;
+    localStorage.setItem('im_token', res.token);
+    $('#loginForm').reset();
+    await enterApp();
+  } catch (err) {
+    $('#loginError').textContent = err.message || 'Correo o contraseña incorrectos';
+  }
 };
+
+$('#registerForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('#registerError').textContent = '';
+  const p1 = $('#regPassword').value;
+  const p2 = $('#regPassword2').value;
+  if (p1 !== p2) {
+    $('#registerError').textContent = 'Las contraseñas no coinciden';
+    return;
+  }
+  try {
+    const res = await api('/api/auth/register', {
+      method: 'POST',
+      noRedirect: true,
+      body: {
+        name: $('#regName').value.trim(),
+        email: $('#regEmail').value.trim(),
+        password: p1,
+      },
+    });
+    state.token = res.token;
+    state.user = res.user;
+    localStorage.setItem('im_token', res.token);
+    $('#registerForm').reset();
+    toast(res.user.role === 'admin' ? 'Cuenta de Administrador creada' : 'Cuenta creada correctamente');
+    await enterApp();
+  } catch (err) {
+    $('#registerError').textContent = err.message || 'No se pudo crear la cuenta';
+  }
+};
+
+async function enterApp() {
+  applyUserUI();
+  await load();
+  $('#authScreen').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  switchTab(state.tab);
+  clearInterval(start.i);
+  start.i = setInterval(load, 60_000);
+}
 
 async function start() {
   try {
-    await load();
-    $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
-    clearInterval(start.i); start.i = setInterval(load, 60_000);
-  } catch (e) { if (e.message !== '401') showLogin('No se pudo conectar con el servidor'); }
+    const st = await api('/api/auth/status', { noRedirect: true });
+    if (st.authenticated && st.user) {
+      state.user = st.user;
+      await enterApp();
+    } else {
+      showAuth(st.hasUsers ? 'login' : 'register', '', st.hasUsers);
+    }
+  } catch {
+    showAuth('login', 'No se pudo conectar con el servidor', true);
+  }
 }
 start();

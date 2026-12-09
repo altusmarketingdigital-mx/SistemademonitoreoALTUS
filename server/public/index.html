@@ -1,46 +1,238 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Infra Monitor</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ALTUS · Sistema de Monitoreo</title>
   <link rel="stylesheet" href="/styles.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322a06b'/></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><defs><linearGradient id='g' x1='0' y1='48' x2='48' y2='0' gradientUnits='userSpaceOnUse'><stop offset='0%25' stop-color='%234F46E5'/><stop offset='100%25' stop-color='%2306B6D4'/></linearGradient></defs><rect width='48' height='48' rx='12' fill='url(%23g)'/><path d='M24 9L38 38H32L24 21.5L16 38H10L24 9Z' fill='white'/><path d='M24 26.5L29 38H19L24 26.5Z' fill='%23A5F3FC'/></svg>" />
 </head>
 <body>
-  <div id="login" class="login hidden">
-    <form id="loginForm" class="login-card">
-      <h1>Infra Monitor</h1>
-      <p>Ingresa el <code>API_TOKEN</code> de tu servidor.</p>
-      <input id="tokenInput" type="password" placeholder="Token" autocomplete="current-password" required />
-      <button type="submit">Entrar</button>
-      <p id="loginError" class="error"></p>
-    </form>
+  <!-- ========== PANTALLA DE LOGIN / REGISTRO ========== -->
+  <div id="authScreen" class="auth-screen hidden">
+    <div class="auth-shell">
+      <section class="auth-hero">
+        <div class="hero-glow"></div>
+        <div class="hero-content">
+          <div class="altus-brand-lg">
+            <svg class="altus-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="ag1" x1="0" y1="48" x2="48" y2="0" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#4F46E5"/>
+                  <stop offset="55%" stop-color="#2563EB"/>
+                  <stop offset="100%" stop-color="#06B6D4"/>
+                </linearGradient>
+                <linearGradient id="ag2" x1="12" y1="40" x2="36" y2="10" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38BDF8"/>
+                  <stop offset="100%" stop-color="#A5F3FC"/>
+                </linearGradient>
+              </defs>
+              <rect width="48" height="48" rx="14" fill="url(#ag1)"/>
+              <path d="M24 9.5L38.5 38.5H32.2L24 21.8L15.8 38.5H9.5L24 9.5Z" fill="#FFFFFF"/>
+              <path d="M24 27L29.3 38.5H18.7L24 27Z" fill="url(#ag2)"/>
+            </svg>
+            <div>
+              <span class="altus-wordmark">ALTUS</span>
+              <span class="altus-tagline">SOLUCIONES DE ALTO NIVEL</span>
+            </div>
+          </div>
+
+          <h1 class="hero-title">Centro de Monitoreo e Infraestructura</h1>
+          <p class="hero-desc">
+            Vigila en tiempo real tus servidores, bases de datos, dominios de Hostinger y Vercel, certificados SSL y calendario de renovaciones desde un solo lugar.
+          </p>
+
+          <div class="hero-features">
+            <div class="hero-feat">
+              <span class="feat-icon">●</span>
+              <div><strong>Estado en vivo 24/7</strong><small>Hostinger · Vercel · Supabase · Neon · Render</small></div>
+            </div>
+            <div class="hero-feat">
+              <span class="feat-icon cyan">●</span>
+              <div><strong>Dominios y SSL</strong><small>Detecta caídas, DNS, errores HTTP y certificados</small></div>
+            </div>
+            <div class="hero-feat">
+              <span class="feat-icon emerald">●</span>
+              <div><strong>Calendario de Pagos y Permisos</strong><small>Control granular para tu equipo y clientes</small></div>
+            </div>
+          </div>
+
+          <div class="palette-bar" title="Paleta corporativa ALTUS">
+            <span style="background:#0F172A"></span>
+            <span style="background:#4F46E5"></span>
+            <span style="background:#2563EB"></span>
+            <span style="background:#06B6D4"></span>
+            <span style="background:#10B981"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="auth-card-wrap">
+        <div class="auth-card">
+          <div class="auth-tabs">
+            <button type="button" id="showLoginTab" class="active">Iniciar sesión</button>
+            <button type="button" id="showRegisterTab">Crear cuenta</button>
+          </div>
+
+          <div id="firstUserBanner" class="info-banner hidden">
+            <strong>Configuración inicial:</strong> Aún no hay usuarios registrados. La primera cuenta se creará automáticamente como <b>Administrador</b> con todos los permisos.
+          </div>
+
+          <!-- Formulario Login -->
+          <form id="loginForm" class="auth-form">
+            <div>
+              <h2>Bienvenido de vuelta</h2>
+              <p class="muted">Ingresa tus credenciales para acceder al panel ALTUS.</p>
+            </div>
+            <label>Correo electrónico
+              <input id="loginEmail" type="email" placeholder="nombre@altusmkt.com.mx" autocomplete="email" required />
+            </label>
+            <label>Contraseña
+              <input id="loginPassword" type="password" placeholder="••••••••" autocomplete="current-password" required />
+            </label>
+            <button type="submit" class="btn-primary btn-lg">Entrar al panel</button>
+            <p id="loginError" class="error"></p>
+          </form>
+
+          <!-- Formulario Registro -->
+          <form id="registerForm" class="auth-form hidden">
+            <div>
+              <h2>Crear cuenta</h2>
+              <p class="muted">Registra un nuevo usuario para acceder al sistema de monitoreo.</p>
+            </div>
+            <label>Nombre completo
+              <input id="regName" type="text" placeholder="Ej. Miriam Castro" autocomplete="name" required />
+            </label>
+            <label>Correo electrónico
+              <input id="regEmail" type="email" placeholder="nombre@altusmkt.com.mx" autocomplete="email" required />
+            </label>
+            <label>Contraseña <small>(mínimo 6 caracteres)</small>
+              <input id="regPassword" type="password" placeholder="••••••••" minlength="6" autocomplete="new-password" required />
+            </label>
+            <label>Confirmar contraseña
+              <input id="regPassword2" type="password" placeholder="••••••••" minlength="6" autocomplete="new-password" required />
+            </label>
+            <button type="submit" class="btn-primary btn-lg">Crear cuenta</button>
+            <p id="registerError" class="error"></p>
+          </form>
+        </div>
+      </section>
+    </div>
   </div>
 
-  <div id="app" class="hidden">
-    <header class="top">
-      <div class="brand">
-        <span id="overallDot" class="dot"></span>
-        <div>
-          <strong>Infra Monitor</strong>
-          <small id="lastUpdate">—</small>
+  <!-- ========== APLICACIÓN PRINCIPAL ========== -->
+  <div id="app" class="app-shell hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <div class="brand" id="brandHome" title="Ir al Resumen">
+          <svg class="altus-mark-sm" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="agNav1" x1="0" y1="48" x2="48" y2="0" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#4F46E5"/>
+                <stop offset="55%" stop-color="#2563EB"/>
+                <stop offset="100%" stop-color="#06B6D4"/>
+              </linearGradient>
+              <linearGradient id="agNav2" x1="12" y1="40" x2="36" y2="10" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8"/>
+                <stop offset="100%" stop-color="#A5F3FC"/>
+              </linearGradient>
+            </defs>
+            <rect width="48" height="48" rx="13" fill="url(#agNav1)"/>
+            <path d="M24 9.5L38.5 38.5H32.2L24 21.8L15.8 38.5H9.5L24 9.5Z" fill="#FFFFFF"/>
+            <path d="M24 27L29.3 38.5H18.7L24 27Z" fill="url(#agNav2)"/>
+          </svg>
+          <div class="brand-text">
+            <strong class="altus-nav-word">ALTUS</strong>
+            <span class="brand-sub-text">Sistema de Monitoreo</span>
+          </div>
+        </div>
+        <button id="sidebarClose" class="ghost icon-btn mobile-only" aria-label="Cerrar menú">✕</button>
+      </div>
+
+      <nav class="side-nav" id="tabs">
+        <div class="nav-group">
+          <div class="nav-group-label">Monitoreo</div>
+          <button data-tab="summary" class="nav-item active">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span class="nav-label">Resumen</span>
+          </button>
+          <button data-tab="services" id="navServices" class="nav-item">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="6.5" cy="6.5" r="1"/><circle cx="6.5" cy="17.5" r="1"/></svg>
+            <span class="nav-label">Servicios</span>
+          </button>
+          <button data-tab="domains" id="navDomains" class="nav-item">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18Z"/></svg>
+            <span class="nav-label">Dominios</span>
+            <span id="domBadge" class="nav-badge hidden"></span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Operación</div>
+          <button data-tab="payments" id="navPayments" class="nav-item">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>
+            <span class="nav-label">Calendario de pagos</span>
+          </button>
+          <button data-tab="incidents" class="nav-item">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <span class="nav-label">Incidentes</span>
+            <span id="incBadge" class="nav-badge hidden"></span>
+          </button>
+        </div>
+
+        <div class="nav-group hidden" id="navAdminGroup">
+          <div class="nav-group-label">Administración</div>
+          <button data-tab="users" id="navUsers" class="nav-item hidden">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">Usuarios y permisos</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="health-pill" id="healthPill">
+          <span id="overallDot" class="dot"></span>
+          <span id="overallLabel">Conectado</span>
+        </div>
+
+        <div class="user-card" id="userChip">
+          <span class="avatar" id="userAvatar">A</span>
+          <div class="user-chip-info">
+            <strong id="userName">—</strong>
+            <small id="userRoleLabel">—</small>
+          </div>
+        </div>
+
+        <div class="sidebar-actions">
+          <button id="themeBtn" class="ghost small" title="Cambiar tema claro/oscuro">☀ Claro</button>
+          <button id="logoutBtn" class="ghost small" title="Cerrar sesión">Salir</button>
         </div>
       </div>
-      <nav class="tabs" id="tabs">
-        <button data-tab="summary" class="active">Resumen</button>
-        <button data-tab="services">Servicios</button>
-        <button data-tab="domains">Dominios <span id="domBadge" class="badge hidden"></span></button>
-        <button data-tab="payments">Pagos</button>
-        <button data-tab="incidents">Incidentes <span id="incBadge" class="badge hidden"></span></button>
-      </nav>
-      <div class="actions">
-        <button id="refreshBtn" class="ghost" title="Consultar proveedores ahora">↻ Actualizar</button>
-        <button id="logoutBtn" class="ghost" title="Salir">Salir</button>
-      </div>
-    </header>
+    </aside>
+
+    <div class="app-content">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuToggle" class="ghost icon-btn mobile-only" aria-label="Abrir menú">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <div class="page-heading">
+            <h1 id="pageTitle">Resumen general</h1>
+            <small id="lastUpdate">—</small>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button id="refreshBtn" class="ghost small" title="Consultar proveedores ahora">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            <span>Actualizar</span>
+          </button>
+        </div>
+      </header>
 
     <main>
+      <!-- ===== RESUMEN ===== -->
       <section id="tab-summary" class="tab">
         <div class="kpis" id="kpis"></div>
         <div class="providers" id="providerCards"></div>
@@ -50,8 +242,8 @@
             <h2>Requiere atención</h2>
             <div id="attention" class="list"></div>
           </div>
-          <div class="panel">
-            <h2>Próximos pagos <small>30 días</small></h2>
+          <div class="panel" id="upcomingPanel">
+            <h2 id="upcomingTitle">Próximos pagos <small>30 días</small></h2>
             <div id="upcoming" class="list"></div>
             <div id="monthly" class="monthly"></div>
           </div>
@@ -62,48 +254,78 @@
         </div>
       </section>
 
+      <!-- ===== SERVICIOS ===== -->
       <section id="tab-services" class="tab hidden">
         <div class="toolbar">
           <div class="chips" id="providerFilter"></div>
-          <input id="search" type="search" placeholder="Buscar servicio…" />
+          <div class="toolbar-group">
+            <select id="serviceStatusFilter" aria-label="Filtrar por estado">
+              <option value="all">Todos los estados</option>
+              <option value="ok">OK</option>
+              <option value="warning">Atención</option>
+              <option value="critical">Crítico</option>
+              <option value="unknown">Sin datos</option>
+            </select>
+            <input id="search" type="search" placeholder="Buscar servicio…" />
+          </div>
         </div>
         <div class="grid" id="resourceGrid"></div>
       </section>
 
+      <!-- ===== DOMINIOS ===== -->
       <section id="tab-domains" class="tab hidden">
         <div class="kpis" id="domainKpis"></div>
         <div class="toolbar">
           <div class="toolbar-group">
             <div class="chips" id="domainProviderFilter"></div>
-            <div class="chips" id="domainTypeFilter"></div>
           </div>
           <div class="toolbar-group">
+            <select id="domainTypeFilter" aria-label="Filtrar por tipo de dominio">
+              <option value="all">Todos los tipos</option>
+              <option value="custom">Dominios propios</option>
+              <option value="vercelapp">.vercel.app</option>
+            </select>
             <input id="domainSearch" type="search" placeholder="Buscar dominio o proyecto…" />
-            <button id="checkDomainsBtn" class="small">↻ Verificar dominios</button>
+            <button id="checkDomainsBtn" class="small btn-primary">↻ Verificar dominios</button>
           </div>
+        </div>
+        <div class="status-filter-bar">
+          <div class="toolbar-group">
+            <span class="filter-label">Estado:</span>
+            <div class="chips" id="domainStatusFilter"></div>
+          </div>
+          <button id="ackAllDownBtn" class="small ghost hidden">✓ Marcar caídos como leídos</button>
         </div>
         <div class="panel">
           <div class="panel-head">
             <h2>Monitoreo en línea · Hostinger y Vercel <small id="domainMeta">—</small></h2>
           </div>
-          <table class="table" id="domainsTable">
-            <thead>
-              <tr>
-                <th>Dominio</th>
-                <th>Plataforma</th>
-                <th>Estado</th>
-                <th>Diagnóstico</th>
-                <th>Latencia</th>
-                <th>SSL</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="table responsive-cards" id="domainsTable">
+              <thead>
+                <tr>
+                  <th>Dominio</th>
+                  <th>Plataforma</th>
+                  <th>Estado</th>
+                  <th>Diagnóstico</th>
+                  <th id="domPayColHead" class="hidden">Fecha de pago</th>
+                  <th>Latencia</th>
+                  <th>SSL</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
+      <!-- ===== PAGOS Y CALENDARIO ===== -->
       <section id="tab-payments" class="tab hidden">
+        <div id="paymentsScopeBanner" class="info-banner hidden">
+          <strong>Vista de pagos de dominios:</strong> Tienes permiso para consultar únicamente las fechas de pago y renovación de dominios.
+        </div>
+
         <div class="kpis" id="paymentKpis"></div>
 
         <div class="toolbar">
@@ -174,25 +396,27 @@
             <h2 id="paymentsTableTitle">Pagos y renovaciones</h2>
             <div id="paymentsMonthly" class="monthly inline"></div>
           </div>
-          <table class="table" id="paymentsTable">
-            <thead>
-              <tr>
-                <th>Fecha</th>
-                <th>Tipo</th>
-                <th>Proveedor</th>
-                <th>Servicio</th>
-                <th>Dominio</th>
-                <th>Estado</th>
-                <th>Monto</th>
-                <th>Renovación</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="table responsive-cards" id="paymentsTable">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Tipo</th>
+                  <th>Proveedor</th>
+                  <th>Servicio</th>
+                  <th>Dominio</th>
+                  <th>Estado</th>
+                  <th>Monto</th>
+                  <th>Renovación</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
 
-        <div class="panel">
+        <div class="panel" id="manualPaymentPanel">
           <h2>Agregar pago manual</h2>
           <p class="muted">Render y Supabase no exponen facturas por API. Registra aquí sus cobros (o cualquier otro) para verlos en el calendario y recibir recordatorios.</p>
           <form id="manualForm" class="form">
@@ -225,18 +449,106 @@
             <label>Próximo cobro <input name="next_due" type="date" required /></label>
             <label class="check"><input name="auto_renew" type="checkbox" checked /> Cobro automático</label>
             <label class="wide">Notas <input name="notes" placeholder="Tarjeta terminación 4242" /></label>
-            <div class="wide form-actions"><button type="submit">Guardar</button><button type="reset" class="ghost">Limpiar</button></div>
+            <div class="wide form-actions"><button type="submit" class="btn-primary">Guardar</button><button type="reset" class="ghost">Limpiar</button></div>
           </form>
         </div>
       </section>
 
+      <!-- ===== INCIDENTES ===== -->
       <section id="tab-incidents" class="tab hidden">
+        <div class="toolbar">
+          <div class="chips" id="incidentFilter"></div>
+          <div class="toolbar-group">
+            <input id="incidentSearch" type="search" placeholder="Buscar incidente o dominio…" />
+            <button id="markAllReadBtn" class="small ghost">✓ Marcar todos como leídos</button>
+          </div>
+        </div>
         <div class="panel">
-          <h2>Incidentes</h2>
+          <div class="panel-head">
+            <h2 id="incidentsTitle">Incidentes pendientes</h2>
+          </div>
           <div id="incidentList" class="list"></div>
         </div>
       </section>
+
+      <!-- ===== USUARIOS Y PERMISOS (ADMIN) ===== -->
+      <section id="tab-users" class="tab hidden">
+        <div class="kpis" id="userKpis"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Usuarios y permisos de acceso</h2>
+            <small class="muted">Activa <b>Pagos de dominios</b> para permitir que un usuario vea las fechas de pago y vencimiento de los dominios.</small>
+          </div>
+          <div class="table-wrap">
+            <table class="table sticky-first" id="usersTable">
+              <thead>
+                <tr>
+                  <th>Usuario</th>
+                  <th>Rol</th>
+                  <th title="Permite ver las fechas de pago y renovación de los dominios">Pagos de dominios</th>
+                  <th title="Permite ver todos los pagos, suscripciones y montos">Todos los pagos</th>
+                  <th title="Permite crear, editar y marcar pagos manuales">Gestionar pagos</th>
+                  <th title="Permite ver la pestaña de monitoreo de dominios">Dominios</th>
+                  <th title="Permite ver los servicios e infraestructura">Servicios</th>
+                  <th title="Permite forzar actualización manual">Actualizar</th>
+                  <th>Activo</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Registrar nuevo usuario</h2>
+          <p class="muted">Crea una cuenta para tu equipo o clientes y define sus permisos desde el inicio.</p>
+          <form id="createUserForm" class="form">
+            <label>Nombre completo <input name="name" required placeholder="Ej. Laura Gómez" /></label>
+            <label>Correo electrónico <input name="email" type="email" required placeholder="laura@altusmkt.com.mx" /></label>
+            <label>Contraseña <input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres" /></label>
+            <label>Rol
+              <select name="role" id="newUserRole">
+                <option value="member">Usuario (con permisos personalizados)</option>
+                <option value="admin">Administrador (acceso total)</option>
+              </select>
+            </label>
+            <div class="wide perm-grid" id="newUserPerms">
+              <label class="perm-box highlight">
+                <input type="checkbox" name="view_domain_payments" checked />
+                <span><strong>Ver fechas de pago de dominios</strong><small>Acceso a fechas de vencimiento y calendario de dominios</small></span>
+              </label>
+              <label class="perm-box">
+                <input type="checkbox" name="view_all_payments" />
+                <span><strong>Ver todos los pagos</strong><small>Incluye hosting, VPS, correo, tarjetas y montos completos</small></span>
+              </label>
+              <label class="perm-box">
+                <input type="checkbox" name="manage_payments" />
+                <span><strong>Gestionar pagos manuales</strong><small>Registrar, editar y marcar como pagados</small></span>
+              </label>
+              <label class="perm-box">
+                <input type="checkbox" name="view_domains" checked />
+                <span><strong>Monitoreo de dominios</strong><small>Ver estado en línea, latencia y SSL</small></span>
+              </label>
+              <label class="perm-box">
+                <input type="checkbox" name="view_services" checked />
+                <span><strong>Ver servicios</strong><small>Ver proyectos, VPS y bases de datos</small></span>
+              </label>
+              <label class="perm-box">
+                <input type="checkbox" name="trigger_refresh" />
+                <span><strong>Actualizar monitoreo</strong><small>Botones de verificación y actualización inmediata</small></span>
+              </label>
+            </div>
+            <div class="wide form-actions">
+              <button type="submit" class="btn-primary">Crear usuario</button>
+              <button type="reset" class="ghost">Limpiar</button>
+            </div>
+          </form>
+        </div>
+      </section>
     </main>
+    </div>
   </div>
 
   <aside id="drawer" class="drawer hidden" aria-hidden="true">

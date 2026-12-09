@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" fill="none">
+  <defs>
+    <linearGradient id="altusGrad" x1="4" y1="50" x2="52" y2="6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="altusApex" x1="14" y1="44" x2="44" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#A5F3FC"/>
+    </linearGradient>
+  </defs>
+  <!-- Emblema geométrico ALTUS (cúspide ascendente "A") -->
+  <rect x="2" y="4" width="48" height="48" rx="14" fill="url(#altusGrad)"/>
+  <path d="M26 12L40.5 41H34.2L26 24.4L17.8 41H11.5L26 12Z" fill="#FFFFFF"/>
+  <path d="M26 29.5L31.4 41H20.6L26 29.5Z" fill="url(#altusApex)"/>
+  <circle cx="26" cy="12" r="2.2" fill="#A5F3FC"/>
+  <!-- Tipografía geométrica ALTUS -->
+  <text x="62" y="33" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="26" font-weight="800" letter-spacing="4.5" fill="currentColor">ALTUS</text>
+  <text x="63" y="46" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="600" letter-spacing="2.4" fill="#06B6D4">MONITOR DE INFRAESTRUCTURA</text>
+</svg>

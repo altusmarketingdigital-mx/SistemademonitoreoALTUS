@@ -416,12 +416,20 @@ export async function checkSingleDomain(host: string): Promise<DomainCheck | nul
 export function getDomainsOverview() {
   const items = listDomainChecks();
   const order: Record<Status, number> = { critical: 0, warning: 1, unknown: 2, ok: 3 };
-  items.sort((a, b) => order[a.status] - order[b.status] || a.host.localeCompare(b.host));
+  items.sort((a, b) => {
+    const o = order[a.status] - order[b.status];
+    if (o !== 0) return o;
+    const ackDiff = (a.acknowledgedAt ? 1 : 0) - (b.acknowledgedAt ? 1 : 0);
+    return ackDiff || a.host.localeCompare(b.host);
+  });
 
-  let online = 0, warning = 0, down = 0, unknown = 0, hostinger = 0, vercel = 0, custom = 0;
+  let online = 0, warning = 0, down = 0, downPending = 0, downAck = 0, unknown = 0, hostinger = 0, vercel = 0, custom = 0;
   for (const d of items) {
-    if (d.status === 'critical') down++;
-    else if (d.status === 'warning') warning++;
+    if (d.status === 'critical') {
+      down++;
+      if (d.acknowledgedAt) downAck++;
+      else downPending++;
+    } else if (d.status === 'warning') warning++;
     else if (d.status === 'ok') online++;
     else unknown++;
     if (d.providers.includes('hostinger')) hostinger++;
@@ -435,6 +443,8 @@ export function getDomainsOverview() {
       online,
       warning,
       down,
+      downPending,
+      downAck,
       unknown,
       hostinger,
       vercel,

@@ -14,7 +14,7 @@ import { neon } from './providers/neon.js';
 import { render } from './providers/render.js';
 import { httpChecks } from './providers/http.js';
 import { demo } from './providers/demo.js';
-import { checkAllDomains } from './domainMonitor.js';
+import { checkAllDomains, isDomainCheckRunning } from './domainMonitor.js';
 import type { Provider, Resource } from './types.js';
 
 export const providers: Provider[] = config.demo
@@ -22,6 +22,7 @@ export const providers: Provider[] = config.demo
   : [hostinger, vercel, supabase, neon, render, httpChecks];
 
 const running = new Set<string>();
+export const isRefreshing = () => running.size > 0 || isDomainCheckRunning();
 
 async function handleTransition(r: Resource) {
   const prev = getResource(r.id);

@@ -368,15 +368,15 @@ function payActionsCell(p) {
 function paymentTableRow(p) {
   const rowClick = p.resourceId ? `data-open-res="${esc(p.resourceId)}" class="clickable-row"` : '';
   return `<tr ${rowClick}>
-    <td class="num" data-label="Fecha">${fmtDate(p.dueDate)}<br><small>${days(p.daysLeft)}</small></td>
-    <td data-label="Tipo">${payTypePill(p.category)}</td>
-    <td data-label="Proveedor">${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</td>
-    <td data-label="Servicio"><strong>${esc(p.service || p.name)}</strong>${p.note ? `<br><small>${esc(p.note)}</small>` : ''}</td>
-    <td data-label="Dominio">${payDomainCell(p)}</td>
-    <td data-label="Estado">${pill(p.state, BILLING[p.state])}</td>
-    <td class="num" data-label="Monto">${p.amount != null ? fmtMoney(p.amount, p.currency) : '—'}${p.monthToDate != null ? `<br><small>mes: ${fmtMoney(p.monthToDate, p.currency)}</small>` : ''}</td>
-    <td data-label="Renovación">${p.autoRenew == null ? '—' : p.autoRenew ? 'Automática' : 'Manual'}</td>
-    <td class="num card-actions-cell" data-label="">${payActionsCell(p)}</td>
+    <td class="num" data-label="Fecha"><div class="cell-val"><span>${fmtDate(p.dueDate)}</span><small>${days(p.daysLeft)}</small></div></td>
+    <td data-label="Tipo"><div class="cell-val">${payTypePill(p.category)}</div></td>
+    <td data-label="Proveedor"><div class="cell-val"><span>${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</span></div></td>
+    <td data-label="Servicio"><div class="cell-val"><strong>${esc(p.service || p.name)}</strong>${p.note ? `<small>${esc(p.note)}</small>` : ''}</div></td>
+    <td data-label="Dominio"><div class="cell-val">${payDomainCell(p)}</div></td>
+    <td data-label="Estado"><div class="cell-val">${pill(p.state, BILLING[p.state])}</div></td>
+    <td class="num" data-label="Monto"><div class="cell-val"><span>${p.amount != null ? fmtMoney(p.amount, p.currency) : '—'}</span>${p.monthToDate != null ? `<small>mes: ${fmtMoney(p.monthToDate, p.currency)}</small>` : ''}</div></td>
+    <td data-label="Renovación"><div class="cell-val">${p.autoRenew == null ? '—' : p.autoRenew ? 'Automática' : 'Manual'}</div></td>
+    <td class="num card-actions-cell" data-label=""><div class="cell-val">${payActionsCell(p)}</div></td>
   </tr>`;
 }
 
@@ -884,7 +884,7 @@ function renderDomains() {
     const extraReasons = d.reasons.filter((r) => r !== d.diagnosis).slice(0, 2);
     const latClass = d.latencyMs != null && d.latencyMs > 1500 ? 'style="color:var(--warning)"' : '';
     const payCell = showPay
-      ? `<td class="num" data-label="Fecha de pago">${d.payment?.dueDate ? `${fmtDate(d.payment.dueDate)}<br><small>${days(d.payment.daysLeft)}${d.payment.autoRenew != null ? (d.payment.autoRenew ? ' · auto' : ' · manual') : ''}</small>` : '<span class="muted">—</span>'}</td>`
+      ? `<td class="num" data-label="Fecha de pago"><div class="cell-val">${d.payment?.dueDate ? `<span>${fmtDate(d.payment.dueDate)}</span><small>${days(d.payment.daysLeft)}${d.payment.autoRenew != null ? (d.payment.autoRenew ? ' · auto' : ' · manual') : ''}</small>` : '<span class="muted">—</span>'}</div></td>`
       : '';
     const isAck = d.status === 'critical' && !!d.acknowledgedAt;
     const ackBtn = d.status === 'critical'
@@ -901,19 +901,23 @@ function renderDomains() {
         </div>
         ${subParts.length ? `<small class="dom-sub">${esc(subParts.join(' · '))}</small>` : ''}
       </td>
-      <td data-label="Plataforma"><div class="prov-tags">${provTags}</div></td>
+      <td data-label="Plataforma"><div class="cell-val"><div class="prov-tags">${provTags}</div></div></td>
       <td data-label="Estado">
-        ${isAck ? pill('unknown', 'Caído · Leído') : pill(d.status, DOM_STATUS[d.status] || d.status)}
-        ${codeLabel ? `<br><small class="muted">${esc(codeLabel)}</small>` : ''}
+        <div class="cell-val">
+          ${isAck ? pill('unknown', 'Caído · Leído') : pill(d.status, DOM_STATUS[d.status] || d.status)}
+          ${codeLabel ? `<small class="muted">${esc(codeLabel)}</small>` : ''}
+        </div>
       </td>
       <td class="diag" data-label="Diagnóstico">
-        <div>${esc(d.diagnosis)}</div>
-        ${extraReasons.length ? `<small>${esc(extraReasons.join(' · '))}</small>` : ''}
-        ${isAck && d.acknowledgedBy ? `<small>Leído por ${esc(d.acknowledgedBy)}</small>` : ''}
+        <div class="cell-val diag-val">
+          <div>${esc(d.diagnosis)}</div>
+          ${extraReasons.length ? `<small>${esc(extraReasons.join(' · '))}</small>` : ''}
+          ${isAck && d.acknowledgedBy ? `<small>Leído por ${esc(d.acknowledgedBy)}</small>` : ''}
+        </div>
       </td>
       ${payCell}
-      <td class="num" data-label="Latencia" ${latClass}>${d.latencyMs != null ? `${fmtNum(d.latencyMs, 0)} ms` : '—'}</td>
-      <td class="num" data-label="SSL">${sslBadge(d)}</td>
+      <td class="num" data-label="Latencia" ${latClass}><div class="cell-val">${d.latencyMs != null ? `${fmtNum(d.latencyMs, 0)} ms` : '—'}</div></td>
+      <td class="num" data-label="SSL"><div class="cell-val">${sslBadge(d)}</div></td>
       <td class="num card-actions-cell" data-label="">
         <div class="dom-actions">
           ${ackBtn}

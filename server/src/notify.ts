@@ -1,8 +1,11 @@
 import http2 from 'node:http2';
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
-import webpush from 'web-push';
+import { createRequire } from 'node:module';
+import type webpushTypes from 'web-push';
 import { config } from './config.js';
+const require = createRequire(import.meta.url);
+const webpush = require('web-push') as typeof webpushTypes;
 import {
   countPendingIncidents, kvGet, kvSet, listDevices, listPushSubscriptions,
   removeDevice, removePushSubscription, touchPushSubscription, type PushSubRow,

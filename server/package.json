@@ -1,0 +1,24 @@
+{
+  "name": "infra-monitor-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Monitor de Hostinger, Vercel, Supabase, Neon y Render: estado, pagos, capacidad y rendimiento",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "node --no-warnings=ExperimentalWarning dist/index.js",
+    "dev": "tsc -p . && node --no-warnings=ExperimentalWarning dist/index.js",
+    "demo": "tsc -p . && DEMO=1 node --no-warnings=ExperimentalWarning dist/index.js",
+    "collect-once": "node --no-warnings=ExperimentalWarning dist/index.js --once"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.0",
+    "@fastify/static": "^8.0.0",
+    "fastify": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,142 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { config } from './config.js';
+import type { Resource } from './types.js';
+
+mkdirSync(dirname(config.dbPath), { recursive: true });
+export const db = new DatabaseSync(config.dbPath);
+
+db.exec(`
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS resources (
+  id TEXT PRIMARY KEY, provider TEXT, kind TEXT, name TEXT, status TEXT,
+  json TEXT NOT NULL, updated_at TEXT, missing_since TEXT
+);
+CREATE TABLE IF NOT EXISTS samples (
+  resource_id TEXT, key TEXT, value REAL, ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS samples_idx ON samples(resource_id, key, ts);
+CREATE TABLE IF NOT EXISTS incidents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, resource_id TEXT, provider TEXT, name TEXT,
+  severity TEXT, message TEXT, opened_at TEXT, resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS incidents_open ON incidents(resource_id, resolved_at);
+CREATE TABLE IF NOT EXISTS manual_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT, name TEXT, amount REAL, currency TEXT,
+  period TEXT, next_due TEXT, auto_renew INTEGER, notes TEXT, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, platform TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS provider_runs (provider TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, errors TEXT, count INTEGER);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+`);
+
+// ---------- recursos ----------
+export function upsertResource(r: Resource) {
+  db.prepare(`INSERT INTO resources(id,provider,kind,name,status,json,updated_at,missing_since)
+    VALUES(?,?,?,?,?,?,?,NULL)
+    ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, kind=excluded.kind, name=excluded.name,
+      status=excluded.status, json=excluded.json, updated_at=excluded.updated_at, missing_since=NULL`)
+    .run(r.id, r.provider, r.kind, r.name, r.status, JSON.stringify(r), r.checkedAt);
+  const ts = Date.now();
+  const ins = db.prepare('INSERT INTO samples(resource_id,key,value,ts) VALUES(?,?,?,?)');
+  for (const m of [...r.capacity, ...r.performance]) ins.run(r.id, m.key, m.pct ?? m.value, ts);
+}
+
+/** Marca como desaparecidos los recursos que el proveedor ya no devolvió. */
+export function markMissing(provider: string, seenIds: string[]) {
+  const rows = db.prepare('SELECT id FROM resources WHERE provider=? AND missing_since IS NULL').all(provider) as { id: string }[];
+  const seen = new Set(seenIds);
+  const now = new Date().toISOString();
+  for (const { id } of rows) if (!seen.has(id)) db.prepare('UPDATE resources SET missing_since=? WHERE id=?').run(now, id);
+  // limpieza: borrar recursos desaparecidos hace más de 7 días
+  db.prepare(`DELETE FROM resources WHERE missing_since IS NOT NULL AND missing_since < ?`).run(new Date(Date.now() - 7 * 86400_000).toISOString());
+}
+
+export function getResource(id: string): Resource | undefined {
+  const row = db.prepare('SELECT json FROM resources WHERE id=?').get(id) as { json: string } | undefined;
+  return row ? JSON.parse(row.json) : undefined;
+}
+
+export function listResources(provider?: string): Resource[] {
+  const rows = (provider
+    ? db.prepare('SELECT json FROM resources WHERE provider=? AND missing_since IS NULL ORDER BY name').all(provider)
+    : db.prepare('SELECT json FROM resources WHERE missing_since IS NULL ORDER BY provider, name').all()) as { json: string }[];
+  return rows.map((r) => JSON.parse(r.json));
+}
+
+export function history(resourceId: string, key: string, hours: number) {
+  const since = Date.now() - hours * 3600_000;
+  return db.prepare('SELECT ts, value FROM samples WHERE resource_id=? AND key=? AND ts>=? ORDER BY ts')
+    .all(resourceId, key, since) as { ts: number; value: number }[];
+}
+
+export function pruneSamples(days = 30) {
+  db.prepare('DELETE FROM samples WHERE ts < ?').run(Date.now() - days * 86400_000);
+}
+
+// ---------- incidentes ----------
+export interface Incident {
+  id: number; resource_id: string; provider: string; name: string;
+  severity: string; message: string; opened_at: string; resolved_at: string | null;
+}
+export const openIncident = (resourceId: string) =>
+  db.prepare('SELECT * FROM incidents WHERE resource_id=? AND resolved_at IS NULL').get(resourceId) as Incident | undefined;
+
+export function createIncident(r: Resource) {
+  db.prepare('INSERT INTO incidents(resource_id,provider,name,severity,message,opened_at) VALUES(?,?,?,?,?,?)')
+    .run(r.id, r.provider, r.name, r.status, r.reasons.join(' · ') || r.statusText, new Date().toISOString());
+}
+export function updateIncident(id: number, r: Resource) {
+  db.prepare('UPDATE incidents SET severity=?, message=? WHERE id=?').run(r.status, r.reasons.join(' · ') || r.statusText, id);
+}
+export function resolveIncident(id: number) {
+  db.prepare('UPDATE incidents SET resolved_at=? WHERE id=?').run(new Date().toISOString(), id);
+}
+export const listIncidents = (limit = 100) =>
+  db.prepare('SELECT * FROM incidents ORDER BY resolved_at IS NOT NULL, opened_at DESC LIMIT ?').all(limit) as unknown as Incident[];
+
+// ---------- pagos manuales ----------
+export interface ManualPayment {
+  id?: number; provider: string; name: string; amount: number; currency: string;
+  period: 'monthly' | 'yearly' | 'once'; next_due: string; auto_renew: boolean; notes?: string;
+}
+const rowToPayment = (r: any): ManualPayment => ({ ...r, auto_renew: !!r.auto_renew });
+export const listManual = () => (db.prepare('SELECT * FROM manual_payments ORDER BY next_due').all() as any[]).map(rowToPayment);
+export function saveManual(p: ManualPayment) {
+  if (p.id) {
+    db.prepare('UPDATE manual_payments SET provider=?,name=?,amount=?,currency=?,period=?,next_due=?,auto_renew=?,notes=? WHERE id=?')
+      .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', p.id);
+    return p.id;
+  }
+  const res = db.prepare('INSERT INTO manual_payments(provider,name,amount,currency,period,next_due,auto_renew,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', new Date().toISOString());
+  return Number(res.lastInsertRowid);
+}
+export const deleteManual = (id: number) => db.prepare('DELETE FROM manual_payments WHERE id=?').run(id);
+
+/** Avanza la fecha de pagos recurrentes ya pasados (marcados como pagados). */
+export function markManualPaid(id: number) {
+  const p = db.prepare('SELECT * FROM manual_payments WHERE id=?').get(id) as any;
+  if (!p) return;
+  const d = new Date(p.next_due);
+  if (p.period === 'monthly') d.setMonth(d.getMonth() + 1);
+  else if (p.period === 'yearly') d.setFullYear(d.getFullYear() + 1);
+  else { deleteManual(id); return; }
+  db.prepare('UPDATE manual_payments SET next_due=? WHERE id=?').run(d.toISOString().slice(0, 10), id);
+}
+
+// ---------- dispositivos / runs / kv ----------
+export const addDevice = (token: string, platform = 'ios') =>
+  db.prepare('INSERT OR REPLACE INTO devices(token,platform,created_at) VALUES(?,?,?)').run(token, platform, new Date().toISOString());
+export const removeDevice = (token: string) => db.prepare('DELETE FROM devices WHERE token=?').run(token);
+export const listDevices = () => db.prepare('SELECT token FROM devices').all() as { token: string }[];
+
+export const saveRun = (provider: string, ok: boolean, errors: string[], count: number) =>
+  db.prepare('INSERT OR REPLACE INTO provider_runs(provider,last_run,ok,errors,count) VALUES(?,?,?,?,?)')
+    .run(provider, new Date().toISOString(), ok ? 1 : 0, JSON.stringify(errors), count);
+export const listRuns = () =>
+  (db.prepare('SELECT * FROM provider_runs').all() as any[]).map((r) => ({ ...r, ok: !!r.ok, errors: JSON.parse(r.errors) }));
+
+export const kvGet = (k: string) => (db.prepare('SELECT value FROM kv WHERE key=?').get(k) as { value: string } | undefined)?.value;
+export const kvSet = (k: string, v: string) => db.prepare('INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)').run(k, v);

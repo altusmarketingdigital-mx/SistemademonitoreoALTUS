@@ -1,0 +1,28 @@
+# Despliegue en tu VPS (ej. Hostinger KVM). Caddy pone HTTPS automático.
+# 1) Apunta un subdominio (monitor.tudominio.com) a la IP del VPS
+# 2) cp server/.env.example server/.env  y llena los tokens
+# 3) Cambia el dominio en Caddyfile y ejecuta:  docker compose up -d --build
+services:
+  monitor:
+    build: ./server
+    env_file: ./server/.env
+    environment:
+      - DB_PATH=/app/data/monitor.db
+      - APNS_KEY_PATH=/app/secrets/AuthKey.p8
+    volumes:
+      - monitor-data:/app/data
+      - ./server/secrets:/app/secrets:ro
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [monitor]
+    restart: unless-stopped
+
+volumes:
+  monitor-data:
+  caddy-data:

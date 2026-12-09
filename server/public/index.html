@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Infra Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322a06b'/></svg>" />
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="loginForm" class="login-card">
+      <h1>Infra Monitor</h1>
+      <p>Ingresa el <code>API_TOKEN</code> de tu servidor.</p>
+      <input id="tokenInput" type="password" placeholder="Token" autocomplete="current-password" required />
+      <button type="submit">Entrar</button>
+      <p id="loginError" class="error"></p>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="top">
+      <div class="brand">
+        <span id="overallDot" class="dot"></span>
+        <div>
+          <strong>Infra Monitor</strong>
+          <small id="lastUpdate">—</small>
+        </div>
+      </div>
+      <nav class="tabs" id="tabs">
+        <button data-tab="summary" class="active">Resumen</button>
+        <button data-tab="services">Servicios</button>
+        <button data-tab="payments">Pagos</button>
+        <button data-tab="incidents">Incidentes <span id="incBadge" class="badge hidden"></span></button>
+      </nav>
+      <div class="actions">
+        <button id="refreshBtn" class="ghost" title="Consultar proveedores ahora">↻ Actualizar</button>
+        <button id="logoutBtn" class="ghost" title="Salir">Salir</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="tab-summary" class="tab">
+        <div class="kpis" id="kpis"></div>
+        <div class="providers" id="providerCards"></div>
+        <div class="two-col">
+          <div class="panel">
+            <h2>Requiere atención</h2>
+            <div id="attention" class="list"></div>
+          </div>
+          <div class="panel">
+            <h2>Próximos pagos <small>30 días</small></h2>
+            <div id="upcoming" class="list"></div>
+            <div id="monthly" class="monthly"></div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Estado de las integraciones</h2>
+          <div id="runs" class="runs"></div>
+        </div>
+      </section>
+
+      <section id="tab-services" class="tab hidden">
+        <div class="toolbar">
+          <div class="chips" id="providerFilter"></div>
+          <input id="search" type="search" placeholder="Buscar servicio…" />
+        </div>
+        <div class="grid" id="resourceGrid"></div>
+      </section>
+
+      <section id="tab-payments" class="tab hidden">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Pagos y renovaciones</h2>
+            <div id="paymentsMonthly" class="monthly inline"></div>
+          </div>
+          <table class="table" id="paymentsTable">
+            <thead><tr><th>Servicio</th><th>Proveedor</th><th>Estado</th><th>Fecha</th><th>Monto</th><th>Renovación</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="panel">
+          <h2>Agregar pago manual</h2>
+          <p class="muted">Render y Supabase no exponen facturas por API. Registra aquí sus cobros (o cualquier otro) para recibir recordatorios.</p>
+          <form id="manualForm" class="form">
+            <input type="hidden" name="id" />
+            <label>Proveedor
+              <select name="provider">
+                <option value="render">Render</option><option value="supabase">Supabase</option>
+                <option value="neon">Neon</option><option value="vercel">Vercel</option>
+                <option value="hostinger">Hostinger</option><option value="otro">Otro</option>
+              </select>
+            </label>
+            <label>Concepto <input name="name" required placeholder="Render · plan Starter" /></label>
+            <label>Monto <input name="amount" type="number" step="0.01" min="0" placeholder="7.00" /></label>
+            <label>Moneda <select name="currency"><option>USD</option><option>MXN</option><option>EUR</option></select></label>
+            <label>Periodo
+              <select name="period"><option value="monthly">Mensual</option><option value="yearly">Anual</option><option value="once">Una vez</option></select>
+            </label>
+            <label>Próximo cobro <input name="next_due" type="date" required /></label>
+            <label class="check"><input name="auto_renew" type="checkbox" checked /> Cobro automático</label>
+            <label class="wide">Notas <input name="notes" placeholder="Tarjeta terminación 4242" /></label>
+            <div class="wide form-actions"><button type="submit">Guardar</button><button type="reset" class="ghost">Limpiar</button></div>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-incidents" class="tab hidden">
+        <div class="panel">
+          <h2>Incidentes</h2>
+          <div id="incidentList" class="list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <aside id="drawer" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close></div>
+    <div class="drawer-panel">
+      <button class="close ghost" data-close aria-label="Cerrar">✕</button>
+      <div id="drawerBody"></div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+monitor.tudominio.com {
+	encode gzip
+	reverse_proxy monitor:8080
+}

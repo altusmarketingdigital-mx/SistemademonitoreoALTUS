@@ -12,7 +12,18 @@ const KIND = {
   account: 'Cuenta', subscription: 'Suscripción', payment_method: 'Método de pago', vps: 'VPS', website: 'Sitio',
   domain: 'Dominio', project: 'Proyecto', service: 'Servicio', database: 'Base de datos', endpoint: 'Endpoint',
 };
+const PAY_TYPE = {
+  domain: 'Dominio',
+  hosting: 'Hosting / Cloud',
+  vps: 'VPS / Servidor',
+  email: 'Correo',
+  database: 'Base de datos',
+  platform: 'Plataforma / App',
+  payment_method: 'Tarjeta / Método',
+  other: 'Otro',
+};
 
+const nowInit = new Date();
 const state = {
   token: localStorage.getItem('im_token') || '',
   tab: 'summary',
@@ -25,6 +36,14 @@ const state = {
   domStatus: 'all',
   domType: 'all',
   domQ: '',
+  paymentsData: null,
+  payView: 'calendar',
+  payProvider: 'all',
+  payType: 'all',
+  payQ: '',
+  calYear: nowInit.getFullYear(),
+  calMonth: nowInit.getMonth(), // 0..11
+  calSelectedDay: null, // 'YYYY-MM-DD' | null
 };
 
 // ---------- API ----------
@@ -42,7 +61,38 @@ async function api(path, opts = {}) {
 // ---------- formato ----------
 const fmtNum = (v, d = 1) => (v == null ? '—' : Number(v).toLocaleString('es-MX', { maximumFractionDigits: d }));
 const fmtMoney = (v, c = 'USD') => (v == null ? '—' : `${Number(v).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c}`);
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+const fmtDate = (iso) => {
+  if (!iso) return '—';
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dt = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+  return dt.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+const dateKey = (iso) => {
+  if (!iso) return null;
+  const m = String(iso).match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+};
+const todayKey = () => {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+};
+const monthLabel = (y, m) => {
+  const s = new Date(y, m, 1).toLocaleDateString('es-MX', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+const sumByCurrency = (items) => {
+  const totals = {};
+  for (const p of items) {
+    if (p.amount && p.currency && p.state !== 'free') {
+      totals[p.currency] = Math.round(((totals[p.currency] || 0) + Number(p.amount)) * 100) / 100;
+    }
+  }
+  return totals;
+};
+const formatTotals = (totals) => {
+  const e = Object.entries(totals || {});
+  return e.length ? e.map(([c, v]) => `<b>${fmtMoney(v, c)}</b>`).join(' + ') : '<span class="muted">Sin monto registrado</span>';
+};
 const ago = (iso) => {
   if (!iso) return '—';
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -147,9 +197,11 @@ const monthlyText = (m) => {
 };
 
 function paymentRow(p) {
+  const typeTxt = PAY_TYPE[p.category] || 'Otro';
+  const title = p.domain && p.service && p.domain !== p.service ? `${p.service} · ${p.domain}` : p.name;
   return `<div class="row" ${p.resourceId ? `data-id="${esc(p.resourceId)}"` : ''}>
     <span class="dot ${p.state === 'overdue' ? 'critical' : p.state === 'due_soon' ? 'warning' : 'ok'}"></span>
-    <div class="main"><div>${esc(p.name)}</div><small>${PROVIDERS[p.provider] || esc(p.provider)} · ${p.dueDate ? fmtDate(p.dueDate) : 's/fecha'} ${p.autoRenew ? '· automático' : '· manual'}</small></div>
+    <div class="main"><div>${esc(title)}</div><small>${PROVIDERS[p.provider] || esc(p.provider)} · ${esc(typeTxt)} · ${p.dueDate ? fmtDate(p.dueDate) : 's/fecha'} ${p.autoRenew == null ? '' : p.autoRenew ? '· automático' : '· manual'}</small></div>
     <div class="right">${p.amount != null ? fmtMoney(p.amount, p.currency) : ''}<br><small>${days(p.daysLeft)}</small></div></div>`;
 }
 
@@ -181,30 +233,282 @@ function renderServices() {
   $$('#resourceGrid .card').forEach((el) => el.onclick = () => openResource(el.dataset.id));
 }
 
-async function renderPayments() {
-  const { items, monthlyEstimate } = await api('/api/payments');
-  $('#paymentsMonthly').innerHTML = monthlyText(monthlyEstimate);
-  $('#paymentsTable tbody').innerHTML = items.length ? items.map((p) => `<tr>
-    <td>${esc(p.name)}${p.note ? `<br><small>${esc(p.note)}</small>` : ''}</td>
-    <td>${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</td>
-    <td>${pill(p.state, BILLING[p.state])}</td>
+function payTypePill(cat) {
+  return `<span class="type-tag ${esc(cat || 'other')}">${esc(PAY_TYPE[cat] || 'Otro')}</span>`;
+}
+
+function payDomainCell(p) {
+  if (!p.domain) return '<span class="muted">—</span>';
+  const clean = p.domain.replace(/^https?:\/\//, '');
+  return `<a href="https://${esc(clean)}" target="_blank" rel="noopener" data-stop>${esc(clean)} ↗</a>`;
+}
+
+function payActionsCell(p) {
+  if (p.source === 'manual') {
+    return `<button class="small" data-paid="${p.manualId}" data-stop>Pagado</button> <button class="small ghost" data-edit="${p.manualId}" data-stop>Editar</button> <button class="small ghost" data-del="${p.manualId}" data-stop>✕</button>`;
+  }
+  return p.dashboardUrl ? `<a href="${esc(p.dashboardUrl)}" target="_blank" rel="noopener" data-stop>Abrir ↗</a>` : '';
+}
+
+function paymentTableRow(p) {
+  const rowClick = p.resourceId ? `data-open-res="${esc(p.resourceId)}" class="clickable-row"` : '';
+  return `<tr ${rowClick}>
     <td class="num">${fmtDate(p.dueDate)}<br><small>${days(p.daysLeft)}</small></td>
+    <td>${payTypePill(p.category)}</td>
+    <td>${PROVIDERS[p.provider] || esc(p.provider)}${p.source === 'manual' ? ' <small>(manual)</small>' : ''}</td>
+    <td><strong>${esc(p.service || p.name)}</strong>${p.note ? `<br><small>${esc(p.note)}</small>` : ''}</td>
+    <td>${payDomainCell(p)}</td>
+    <td>${pill(p.state, BILLING[p.state])}</td>
     <td class="num">${p.amount != null ? fmtMoney(p.amount, p.currency) : '—'}${p.monthToDate != null ? `<br><small>mes: ${fmtMoney(p.monthToDate, p.currency)}</small>` : ''}</td>
     <td>${p.autoRenew == null ? '—' : p.autoRenew ? 'Automática' : 'Manual'}</td>
-    <td>${p.source === 'manual'
-      ? `<button class="small" data-paid="${p.manualId}">Pagado</button> <button class="small ghost" data-edit="${p.manualId}">Editar</button> <button class="small ghost" data-del="${p.manualId}">✕</button>`
-      : p.dashboardUrl ? `<a href="${esc(p.dashboardUrl)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}</td>
-  </tr>`).join('') : '<tr><td colspan="7" class="empty">Sin pagos registrados</td></tr>';
+    <td class="num">${payActionsCell(p)}</td>
+  </tr>`;
+}
 
-  $$('[data-paid]').forEach((b) => b.onclick = async () => { await api(`/api/manual-payments/${b.dataset.paid}/paid`, { method: 'POST' }); toast('Fecha avanzada al siguiente periodo'); renderPayments(); });
-  $$('[data-del]').forEach((b) => b.onclick = async () => { if (!confirm('¿Eliminar este pago?')) return; await api(`/api/manual-payments/${b.dataset.del}`, { method: 'DELETE' }); renderPayments(); });
-  $$('[data-edit]').forEach((b) => b.onclick = async () => {
+function bindPaymentActions(root = document) {
+  $$('[data-stop]', root).forEach((el) => el.onclick = (e) => e.stopPropagation());
+  $$('[data-open-res]', root).forEach((el) => el.onclick = () => openResource(el.dataset.openRes));
+  $$('[data-paid]', root).forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    await api(`/api/manual-payments/${b.dataset.paid}/paid`, { method: 'POST' });
+    toast('Fecha avanzada al siguiente periodo');
+    await loadPayments();
+  });
+  $$('[data-del]', root).forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!confirm('¿Eliminar este pago?')) return;
+    await api(`/api/manual-payments/${b.dataset.del}`, { method: 'DELETE' });
+    await loadPayments();
+  });
+  $$('[data-edit]', root).forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
     const m = (await api('/api/manual-payments')).find((x) => String(x.id) === b.dataset.edit);
     if (!m) return;
     const f = $('#manualForm');
-    for (const [k, v] of Object.entries(m)) { const el = f.elements[k]; if (!el) continue; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
+    for (const [k, v] of Object.entries(m)) {
+      const el = f.elements[k];
+      if (!el) continue;
+      if (el.type === 'checkbox') el.checked = !!v;
+      else el.value = v ?? '';
+    }
     f.scrollIntoView({ behavior: 'smooth' });
   });
+}
+
+async function loadPayments() {
+  state.paymentsData = await api('/api/payments');
+  renderPayments();
+}
+
+function renderPayments() {
+  if (!state.paymentsData) { loadPayments(); return; }
+  const { items: allItems, monthlyEstimate } = state.paymentsData;
+
+  // Aplicar filtros (proveedor, tipo y búsqueda)
+  const q = state.payQ.toLowerCase();
+  const filtered = allItems.filter((p) => {
+    if (state.payProvider !== 'all' && p.provider !== state.payProvider) return false;
+    if (state.payType !== 'all' && (p.category || 'other') !== state.payType) return false;
+    if (q) {
+      const hay = `${p.name} ${p.service || ''} ${p.domain || ''} ${p.provider} ${PAY_TYPE[p.category] || ''} ${p.note || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  // KPIs
+  const curMonthPrefix = `${state.calYear}-${String(state.calMonth + 1).padStart(2, '0')}`;
+  const monthItems = filtered
+    .filter((p) => (dateKey(p.dueDate) || '').startsWith(curMonthPrefix))
+    .sort((a, b) => (dateKey(a.dueDate) || '').localeCompare(dateKey(b.dueDate) || ''));
+  const next30 = filtered.filter((p) => p.daysLeft != null && p.daysLeft >= 0 && p.daysLeft <= 30);
+  const overdue = filtered.filter((p) => p.state === 'overdue');
+  const monthTotals = sumByCurrency(monthItems);
+  const next30Totals = sumByCurrency(next30);
+  const estEntries = Object.entries(monthlyEstimate || {});
+
+  $('#paymentKpis').innerHTML = `
+    <div class="kpi">
+      <div class="l"><span class="dot ok"></span>${esc(monthLabel(state.calYear, state.calMonth))}</div>
+      <div class="v">${monthItems.length}</div>
+      <small>${formatTotals(monthTotals)}</small>
+    </div>
+    <div class="kpi">
+      <div class="l"><span class="dot warning"></span>Próximos 30 días</div>
+      <div class="v">${next30.length}</div>
+      <small>${formatTotals(next30Totals)}</small>
+    </div>
+    <div class="kpi clickable" id="kpiOverdueJump">
+      <div class="l"><span class="dot critical"></span>Vencidos</div>
+      <div class="v">${overdue.length}</div>
+      <small>${overdue.length ? 'Clic para revisar vencidos' : 'Sin pagos vencidos'}</small>
+    </div>
+    <div class="kpi">
+      <div class="l"><span class="dot"></span>Gasto mensual est.</div>
+      <div class="v" style="font-size:20px;line-height:1.4">${estEntries.length ? estEntries.map(([c, v]) => fmtMoney(v, c)).join('<br>') : '—'}</div>
+      <small>Recurrentes conocidos</small>
+    </div>`;
+  $('#kpiOverdueJump').onclick = () => {
+    if (!overdue.length) return;
+    const dk = dateKey(overdue[0].dueDate);
+    if (dk) {
+      const [y, m] = dk.split('-').map(Number);
+      state.calYear = y;
+      state.calMonth = m - 1;
+      state.calSelectedDay = dk;
+      state.payView = 'calendar';
+      renderPayments();
+    } else {
+      state.payView = 'all';
+      renderPayments();
+    }
+  };
+
+  // Actualizar chips de vista
+  $$('#paymentViewTabs .chip').forEach((b) => b.classList.toggle('active', b.dataset.pv === state.payView));
+  $('#paymentsCalendarWrap').classList.toggle('hidden', state.payView !== 'calendar');
+  $('#paymentsAgendaWrap').classList.toggle('hidden', state.payView !== 'agenda');
+  $('#paymentsTablePanel').classList.toggle('hidden', state.payView === 'agenda');
+  $('#paymentsMonthly').innerHTML = monthlyText(monthlyEstimate);
+
+  // ---- Vista 1: Calendario mensual ----
+  if (state.payView === 'calendar') {
+    const y = state.calYear;
+    const m = state.calMonth;
+    $('#calMonthTitle').textContent = monthLabel(y, m);
+    $('#calMonthSummary').innerHTML = `${monthItems.length} pago(s) · ${formatTotals(monthTotals)}`;
+
+    // Selector rápido de meses con pagos
+    const monthCounts = new Map();
+    for (const p of filtered) {
+      const dk = dateKey(p.dueDate);
+      if (!dk) continue;
+      const mk = dk.slice(0, 7);
+      monthCounts.set(mk, (monthCounts.get(mk) || 0) + 1);
+    }
+    const sortedMonths = [...monthCounts.keys()].sort();
+    const jump = $('#calJump');
+    jump.innerHTML = `<option value="">Ir a mes con pagos…</option>` + sortedMonths.map((mk) => {
+      const [yy, mm] = mk.split('-').map(Number);
+      const sel = mk === curMonthPrefix ? 'selected' : '';
+      return `<option value="${mk}" ${sel}>${esc(monthLabel(yy, mm - 1))} (${monthCounts.get(mk)})</option>`;
+    }).join('');
+
+    // Mapa de pagos por día YYYY-MM-DD
+    const byDay = new Map();
+    for (const p of monthItems) {
+      const dk = dateKey(p.dueDate);
+      if (!dk) continue;
+      if (!byDay.has(dk)) byDay.set(dk, []);
+      byDay.get(dk).push(p);
+    }
+
+    const firstDay = new Date(y, m, 1);
+    const startOffset = (firstDay.getDay() + 6) % 7; // Lunes = 0 .. Domingo = 6
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const today = todayKey();
+    const cells = [];
+
+    for (let i = 0; i < startOffset; i++) cells.push('<div class="cal-cell empty-cell"></div>');
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dk = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const evs = byDay.get(dk) || [];
+      const isToday = dk === today;
+      const isSel = dk === state.calSelectedDay;
+      const pills = evs.slice(0, 3).map((ev) => {
+        const lbl = ev.domain || ev.service || ev.name;
+        return `<div class="cal-ev ${ev.state}" title="${esc(`${PAY_TYPE[ev.category] || 'Otro'} · ${PROVIDERS[ev.provider] || ev.provider} · ${ev.service || ev.name}${ev.domain ? ` (${ev.domain})` : ''}${ev.amount ? ` · ${fmtMoney(ev.amount, ev.currency)}` : ''}`)}">${esc(lbl)}</div>`;
+      }).join('');
+      const more = evs.length > 3 ? `<div class="cal-more">+${evs.length - 3} más</div>` : '';
+      cells.push(`<div class="cal-cell ${evs.length ? 'has-events' : ''} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}" data-day="${dk}">
+        <div class="cal-day-num"><span>${d}</span>${evs.length ? `<small class="cal-cnt">${evs.length}</small>` : ''}</div>
+        <div class="cal-evs">${pills}${more}</div>
+      </div>`);
+    }
+    const trailing = (7 - (cells.length % 7)) % 7;
+    for (let i = 0; i < trailing; i++) cells.push('<div class="cal-cell empty-cell"></div>');
+
+    $('#calGrid').innerHTML = cells.join('');
+    $$('#calGrid .cal-cell[data-day]').forEach((el) => el.onclick = () => {
+      state.calSelectedDay = state.calSelectedDay === el.dataset.day ? null : el.dataset.day;
+      renderPayments();
+    });
+
+    // Panel lateral (día seleccionado o todo el mes)
+    const showDay = state.calSelectedDay && state.calSelectedDay.startsWith(curMonthPrefix);
+    const sideItems = showDay ? (byDay.get(state.calSelectedDay) || []) : monthItems;
+    $('#calShowMonth').classList.toggle('hidden', !showDay);
+    $('#calSideTitle').textContent = showDay
+      ? `${fmtDate(state.calSelectedDay)} (${sideItems.length})`
+      : `Pagos de ${monthLabel(y, m)} (${sideItems.length})`;
+
+    $('#calSideList').innerHTML = sideItems.length ? sideItems.map((p) => `
+      <div class="cal-item ${p.state}" ${p.resourceId ? `data-open-res="${esc(p.resourceId)}"` : ''}>
+        <div class="cal-item-top">
+          <div class="cal-item-badges">
+            ${payTypePill(p.category)}
+            <span class="prov-tag ${esc(p.provider)}">${PROVIDERS[p.provider] || esc(p.provider)}</span>
+          </div>
+          ${pill(p.state, BILLING[p.state])}
+        </div>
+        <div class="cal-item-title">${esc(p.service || p.name)}</div>
+        ${p.domain ? `<div class="cal-item-domain">Dominio: ${payDomainCell(p)}</div>` : ''}
+        <div class="cal-item-meta">
+          <span>📅 ${fmtDate(p.dueDate)} (${days(p.daysLeft)})</span>
+          <span>${p.amount != null ? `<b>${fmtMoney(p.amount, p.currency)}</b>` : 'Sin monto'}</span>
+          <span>${p.autoRenew == null ? '' : p.autoRenew ? 'Auto ✓' : 'Manual'}</span>
+        </div>
+        ${p.note ? `<small class="muted">${esc(p.note)}</small>` : ''}
+        <div class="cal-item-actions">${payActionsCell(p)}</div>
+      </div>`).join('')
+      : `<div class="empty">${showDay ? 'No hay pagos programados este día.' : 'No hay pagos en este mes para el filtro actual.'}</div>`;
+    bindPaymentActions($('#calSideList'));
+
+    // Tabla inferior: muestra los pagos del mes actual (con todas las columnas pedidas)
+    $('#paymentsTableTitle').textContent = `Detalle de ${monthLabel(y, m)} (${monthItems.length})`;
+    $('#paymentsTable tbody').innerHTML = monthItems.length
+      ? monthItems.map(paymentTableRow).join('')
+      : '<tr><td colspan="9" class="empty">Sin pagos en este mes. Usa las flechas ◀ ▶ o el selector para ir a otro mes.</td></tr>';
+    bindPaymentActions($('#paymentsTable'));
+  }
+
+  // ---- Vista 2: Agenda cronológica agrupada por mes ----
+  if (state.payView === 'agenda') {
+    const dated = filtered
+      .filter((p) => dateKey(p.dueDate))
+      .sort((a, b) => dateKey(a.dueDate).localeCompare(dateKey(b.dueDate)));
+    const groups = new Map();
+    for (const p of dated) {
+      const mk = dateKey(p.dueDate).slice(0, 7);
+      if (!groups.has(mk)) groups.set(mk, []);
+      groups.get(mk).push(p);
+    }
+    const wrap = $('#paymentsAgendaWrap');
+    wrap.innerHTML = groups.size ? [...groups.entries()].map(([mk, list]) => {
+      const [yy, mm] = mk.split('-').map(Number);
+      const tots = sumByCurrency(list);
+      return `<div class="panel agenda-month">
+        <div class="panel-head">
+          <h2>${esc(monthLabel(yy, mm - 1))} <small>${list.length} pago(s)</small></h2>
+          <div class="monthly inline">${formatTotals(tots)}</div>
+        </div>
+        <table class="table">
+          <thead><tr><th>Fecha</th><th>Tipo</th><th>Proveedor</th><th>Servicio</th><th>Dominio</th><th>Estado</th><th>Monto</th><th>Renovación</th><th></th></tr></thead>
+          <tbody>${list.map(paymentTableRow).join('')}</tbody>
+        </table>
+      </div>`;
+    }).join('') : '<div class="panel"><div class="empty">Sin pagos con fecha para este filtro</div></div>';
+    bindPaymentActions(wrap);
+  }
+
+  // ---- Vista 3: Todos los pagos (incluye sin fecha) ----
+  if (state.payView === 'all') {
+    $('#paymentsTableTitle').textContent = `Todos los pagos y cuentas (${filtered.length})`;
+    $('#paymentsTable tbody').innerHTML = filtered.length
+      ? filtered.map(paymentTableRow).join('')
+      : '<tr><td colspan="9" class="empty">Sin pagos registrados</td></tr>';
+    bindPaymentActions($('#paymentsTable'));
+  }
 }
 
 async function renderIncidents() {
@@ -476,6 +780,38 @@ function switchTab(tab) {
 $$('#tabs button').forEach((b) => b.onclick = () => { if (b.dataset.tab === 'services') state.provider = 'all'; switchTab(b.dataset.tab); });
 $('#search').oninput = (e) => { state.q = e.target.value; renderServices(); };
 $('#domainSearch').oninput = (e) => { state.domQ = e.target.value; renderDomains(); };
+$$('#paymentViewTabs .chip').forEach((b) => b.onclick = () => { state.payView = b.dataset.pv; renderPayments(); });
+$('#payProviderFilter').onchange = (e) => { state.payProvider = e.target.value; renderPayments(); };
+$('#payTypeFilter').onchange = (e) => { state.payType = e.target.value; renderPayments(); };
+$('#paySearch').oninput = (e) => { state.payQ = e.target.value; renderPayments(); };
+$('#calPrev').onclick = () => {
+  state.calMonth--;
+  if (state.calMonth < 0) { state.calMonth = 11; state.calYear--; }
+  state.calSelectedDay = null;
+  renderPayments();
+};
+$('#calNext').onclick = () => {
+  state.calMonth++;
+  if (state.calMonth > 11) { state.calMonth = 0; state.calYear++; }
+  state.calSelectedDay = null;
+  renderPayments();
+};
+$('#calToday').onclick = () => {
+  const n = new Date();
+  state.calYear = n.getFullYear();
+  state.calMonth = n.getMonth();
+  state.calSelectedDay = todayKey();
+  renderPayments();
+};
+$('#calJump').onchange = (e) => {
+  if (!e.target.value) return;
+  const [y, m] = e.target.value.split('-').map(Number);
+  state.calYear = y;
+  state.calMonth = m - 1;
+  state.calSelectedDay = null;
+  renderPayments();
+};
+$('#calShowMonth').onclick = () => { state.calSelectedDay = null; renderPayments(); };
 $('#checkDomainsBtn').onclick = async () => {
   await api('/api/domains/check', { method: 'POST' });
   toast('Verificando dominios de Hostinger y Vercel…');
@@ -492,10 +828,11 @@ $('#checkDomainsBtn').onclick = async () => {
 };
 
 async function load() {
-  [state.summary, state.resources, state.domains] = await Promise.all([
+  [state.summary, state.resources, state.domains, state.paymentsData] = await Promise.all([
     api('/api/summary'),
     api('/api/resources'),
     api('/api/domains'),
+    api('/api/payments'),
   ]);
   render();
 }
@@ -524,7 +861,7 @@ $('#manualForm').onsubmit = async (e) => {
   else await api('/api/manual-payments', { method: 'POST', body });
   f.reset(); f.elements.id.value = '';
   toast('Pago guardado');
-  renderPayments(); load();
+  await loadPayments(); load();
 };
 
 function toast(msg) {

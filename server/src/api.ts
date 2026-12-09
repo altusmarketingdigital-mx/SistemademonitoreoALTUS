@@ -83,7 +83,10 @@ export async function buildApi() {
     history(decodeURIComponent(req.params.id), req.query.key, Number(req.query.hours ?? 24)));
 
   app.get('/api/incidents', async () => listIncidents(200));
-  app.get('/api/payments', async () => ({ items: allPayments(), monthlyEstimate: monthlyEstimate(allPayments()) }));
+  app.get('/api/payments', async () => {
+    const items = allPayments();
+    return { items, monthlyEstimate: monthlyEstimate(items) };
+  });
 
   // Monitoreo de dominios (Hostinger y Vercel)
   app.get<{ Querystring: { provider?: string; status?: string; custom?: string } }>('/api/domains', async (req) => {

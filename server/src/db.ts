@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS incidents (
 CREATE INDEX IF NOT EXISTS incidents_open ON incidents(resource_id, resolved_at);
 CREATE TABLE IF NOT EXISTS manual_payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT, name TEXT, amount REAL, currency TEXT,
-  period TEXT, next_due TEXT, auto_renew INTEGER, notes TEXT, created_at TEXT
+  period TEXT, next_due TEXT, auto_renew INTEGER, notes TEXT, created_at TEXT,
+  category TEXT, domain TEXT
 );
 CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, platform TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS provider_runs (provider TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, errors TEXT, count INTEGER);
@@ -37,6 +38,13 @@ CREATE TABLE IF NOT EXISTS domain_checks (
   checked_at TEXT
 );
 `);
+
+// Migración segura para columnas nuevas en manual_payments
+{
+  const cols = new Set((db.prepare('PRAGMA table_info(manual_payments)').all() as { name: string }[]).map((c) => c.name));
+  if (!cols.has('category')) db.exec('ALTER TABLE manual_payments ADD COLUMN category TEXT');
+  if (!cols.has('domain')) db.exec('ALTER TABLE manual_payments ADD COLUMN domain TEXT');
+}
 
 // ---------- recursos ----------
 export function upsertResource(r: Resource) {
@@ -107,17 +115,18 @@ export const listIncidents = (limit = 100) =>
 export interface ManualPayment {
   id?: number; provider: string; name: string; amount: number; currency: string;
   period: 'monthly' | 'yearly' | 'once'; next_due: string; auto_renew: boolean; notes?: string;
+  category?: string; domain?: string;
 }
 const rowToPayment = (r: any): ManualPayment => ({ ...r, auto_renew: !!r.auto_renew });
 export const listManual = () => (db.prepare('SELECT * FROM manual_payments ORDER BY next_due').all() as any[]).map(rowToPayment);
 export function saveManual(p: ManualPayment) {
   if (p.id) {
-    db.prepare('UPDATE manual_payments SET provider=?,name=?,amount=?,currency=?,period=?,next_due=?,auto_renew=?,notes=? WHERE id=?')
-      .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', p.id);
+    db.prepare('UPDATE manual_payments SET provider=?,name=?,amount=?,currency=?,period=?,next_due=?,auto_renew=?,notes=?,category=?,domain=? WHERE id=?')
+      .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', p.category ?? '', p.domain ?? '', p.id);
     return p.id;
   }
-  const res = db.prepare('INSERT INTO manual_payments(provider,name,amount,currency,period,next_due,auto_renew,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-    .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', new Date().toISOString());
+  const res = db.prepare('INSERT INTO manual_payments(provider,name,amount,currency,period,next_due,auto_renew,notes,created_at,category,domain) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(p.provider, p.name, p.amount, p.currency, p.period, p.next_due, p.auto_renew ? 1 : 0, p.notes ?? '', new Date().toISOString(), p.category ?? '', p.domain ?? '');
   return Number(res.lastInsertRowid);
 }
 export const deleteManual = (id: number) => db.prepare('DELETE FROM manual_payments WHERE id=?').run(id);

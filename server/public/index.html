@@ -104,19 +104,97 @@
       </section>
 
       <section id="tab-payments" class="tab hidden">
-        <div class="panel">
+        <div class="kpis" id="paymentKpis"></div>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="chips" id="paymentViewTabs">
+              <button class="chip active" data-pv="calendar">Calendario</button>
+              <button class="chip" data-pv="agenda">Agenda por mes</button>
+              <button class="chip" data-pv="all">Todos</button>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <select id="payProviderFilter" aria-label="Filtrar por proveedor">
+              <option value="all">Todos los proveedores</option>
+              <option value="hostinger">Hostinger</option>
+              <option value="vercel">Vercel</option>
+              <option value="supabase">Supabase</option>
+              <option value="neon">Neon</option>
+              <option value="render">Render</option>
+              <option value="otro">Otro</option>
+            </select>
+            <select id="payTypeFilter" aria-label="Filtrar por tipo">
+              <option value="all">Todos los tipos</option>
+              <option value="domain">Dominio</option>
+              <option value="hosting">Hosting / Cloud</option>
+              <option value="vps">VPS / Servidor</option>
+              <option value="email">Correo</option>
+              <option value="database">Base de datos</option>
+              <option value="platform">Plataforma / App</option>
+              <option value="payment_method">Tarjeta / Método</option>
+              <option value="other">Otro</option>
+            </select>
+            <input id="paySearch" type="search" placeholder="Buscar servicio o dominio…" />
+          </div>
+        </div>
+
+        <div id="paymentsCalendarWrap" class="panel">
+          <div class="cal-header">
+            <div class="cal-nav">
+              <button class="small ghost" id="calPrev" title="Mes anterior">◀</button>
+              <strong id="calMonthTitle">—</strong>
+              <button class="small ghost" id="calNext" title="Mes siguiente">▶</button>
+              <button class="small ghost" id="calToday">Hoy</button>
+              <select id="calJump" aria-label="Ir al mes"></select>
+            </div>
+            <div id="calMonthSummary" class="cal-month-summary"></div>
+          </div>
+          <div class="cal-layout">
+            <div>
+              <div class="cal-weekdays">
+                <span>Lun</span><span>Mar</span><span>Mié</span><span>Jue</span><span>Vie</span><span>Sáb</span><span>Dom</span>
+              </div>
+              <div id="calGrid" class="cal-grid"></div>
+            </div>
+            <div class="cal-side">
+              <div class="panel-head">
+                <h2 id="calSideTitle">Pagos del mes</h2>
+                <button id="calShowMonth" class="small ghost hidden">Ver todo el mes</button>
+              </div>
+              <div id="calSideList" class="cal-side-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="paymentsAgendaWrap" class="hidden"></div>
+
+        <div id="paymentsTablePanel" class="panel">
           <div class="panel-head">
-            <h2>Pagos y renovaciones</h2>
+            <h2 id="paymentsTableTitle">Pagos y renovaciones</h2>
             <div id="paymentsMonthly" class="monthly inline"></div>
           </div>
           <table class="table" id="paymentsTable">
-            <thead><tr><th>Servicio</th><th>Proveedor</th><th>Estado</th><th>Fecha</th><th>Monto</th><th>Renovación</th><th></th></tr></thead>
+            <thead>
+              <tr>
+                <th>Fecha</th>
+                <th>Tipo</th>
+                <th>Proveedor</th>
+                <th>Servicio</th>
+                <th>Dominio</th>
+                <th>Estado</th>
+                <th>Monto</th>
+                <th>Renovación</th>
+                <th></th>
+              </tr>
+            </thead>
             <tbody></tbody>
           </table>
         </div>
+
         <div class="panel">
           <h2>Agregar pago manual</h2>
-          <p class="muted">Render y Supabase no exponen facturas por API. Registra aquí sus cobros (o cualquier otro) para recibir recordatorios.</p>
+          <p class="muted">Render y Supabase no exponen facturas por API. Registra aquí sus cobros (o cualquier otro) para verlos en el calendario y recibir recordatorios.</p>
           <form id="manualForm" class="form">
             <input type="hidden" name="id" />
             <label>Proveedor
@@ -126,7 +204,19 @@
                 <option value="hostinger">Hostinger</option><option value="otro">Otro</option>
               </select>
             </label>
-            <label>Concepto <input name="name" required placeholder="Render · plan Starter" /></label>
+            <label>Tipo
+              <select name="category">
+                <option value="platform">Plataforma / App</option>
+                <option value="database">Base de datos</option>
+                <option value="domain">Dominio</option>
+                <option value="hosting">Hosting / Cloud</option>
+                <option value="vps">VPS / Servidor</option>
+                <option value="email">Correo</option>
+                <option value="other">Otro</option>
+              </select>
+            </label>
+            <label>Servicio / Concepto <input name="name" required placeholder="Render · plan Starter" /></label>
+            <label>Dominio (si aplica) <input name="domain" placeholder="ejemplo.com" /></label>
             <label>Monto <input name="amount" type="number" step="0.01" min="0" placeholder="7.00" /></label>
             <label>Moneda <select name="currency"><option>USD</option><option>MXN</option><option>EUR</option></select></label>
             <label>Periodo

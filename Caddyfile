@@ -1,4 +1,4 @@
-monitor.tudominio.com {
+monitor.systemaltus.store {
 	encode gzip
 	reverse_proxy monitor:8080
 }

@@ -1,28 +1,45 @@
-# Despliegue en tu VPS (ej. Hostinger KVM). Caddy pone HTTPS automático.
-# 1) Apunta un subdominio (monitor.tudominio.com) a la IP del VPS
-# 2) cp server/.env.example server/.env  y llena los tokens
-# 3) Cambia el dominio en Caddyfile y ejecuta:  docker compose up -d --build
+# Despliegue en VPS (Hostinger KVM con Docker Manager o Docker Compose)
+# Expone el monitor en el puerto 8080 (sin conflicto con Nginx en 80/443)
+# y persiste la base de datos SQLite en el volumen Docker "monitor-data".
 services:
   monitor:
     build: ./server
-    env_file: ./server/.env
+    ports:
+      - "${MONITOR_PORT:-8080}:8080"
     environment:
+      - PORT=8080
       - DB_PATH=/app/data/monitor.db
+      - TZ=${TZ:-America/Mexico_City}
+      - DEMO=${DEMO:-0}
+      - API_TOKEN=${API_TOKEN:-}
+      - STATUS_EVERY_MIN=${STATUS_EVERY_MIN:-5}
+      - WARN_PCT=${WARN_PCT:-80}
+      - CRIT_PCT=${CRIT_PCT:-95}
+      - RENEW_WARN_DAYS=${RENEW_WARN_DAYS:-14}
+      - RENEW_CRIT_DAYS=${RENEW_CRIT_DAYS:-3}
+      - LATENCY_WARN_MS=${LATENCY_WARN_MS:-1500}
+      - DIGEST_HOUR=${DIGEST_HOUR:-9}
+      - HOSTINGER_API_TOKEN=${HOSTINGER_API_TOKEN:-}
+      - VERCEL_TOKEN=${VERCEL_TOKEN:-}
+      - VERCEL_TEAM_ID=${VERCEL_TEAM_ID:-}
+      - SUPABASE_ACCESS_TOKEN=${SUPABASE_ACCESS_TOKEN:-}
+      - SUPABASE_DB_LIMIT_GB=${SUPABASE_DB_LIMIT_GB:-}
+      - NEON_API_KEY=${NEON_API_KEY:-}
+      - NEON_ORG_ID=${NEON_ORG_ID:-}
+      - NEON_COMPUTE_HOURS_LIMIT=${NEON_COMPUTE_HOURS_LIMIT:-}
+      - RENDER_API_KEY=${RENDER_API_KEY:-}
+      - HTTP_CHECKS=${HTTP_CHECKS:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - APNS_KEY_ID=${APNS_KEY_ID:-}
+      - APNS_TEAM_ID=${APNS_TEAM_ID:-}
       - APNS_KEY_PATH=/app/secrets/AuthKey.p8
+      - APNS_BUNDLE_ID=${APNS_BUNDLE_ID:-}
+      - APNS_PRODUCTION=${APNS_PRODUCTION:-0}
     volumes:
       - monitor-data:/app/data
       - ./server/secrets:/app/secrets:ro
     restart: unless-stopped
 
-  caddy:
-    image: caddy:2-alpine
-    ports: ["80:80", "443:443"]
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-    depends_on: [monitor]
-    restart: unless-stopped
-
 volumes:
   monitor-data:
-  caddy-data:

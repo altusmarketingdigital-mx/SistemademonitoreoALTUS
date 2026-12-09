@@ -60,6 +60,8 @@ function applyTheme(theme) {
   localStorage.setItem('altus_theme', t);
   const btn = $('#themeBtn');
   if (btn) btn.textContent = t === 'dark' ? '☀ Claro' : '🌙 Oscuro';
+  const metaTheme = $('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', t === 'dark' ? '#080d1a' : '#f3f6fc');
 }
 applyTheme(localStorage.getItem('altus_theme') || 'dark');
 $('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
@@ -1446,6 +1448,212 @@ function toast(msg) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2800);
 }
 
+// ---------- PWA & Notificaciones Push (iPhone / iPad / Navegador) ----------
+let swReg = null;
+
+function isAppleMobile() {
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+function isStandalone() {
+  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  if (/iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Mac/i.test(ua)) return 'Mac';
+  if (/Win/i.test(ua)) return 'Windows';
+  return 'Navegador';
+}
+function urlBase64ToUint8Array(base64String) {
+  const pad = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const b64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function initServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    swReg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'open-resource' && e.data.resourceId && state.user) {
+        openResource(e.data.resourceId);
+      }
+    });
+  } catch { /* noop */ }
+}
+
+async function getCurrentPushSub() {
+  if (!swReg) await initServiceWorker();
+  if (!swReg?.pushManager) return null;
+  try { return await swReg.pushManager.getSubscription(); } catch { return null; }
+}
+
+async function refreshPushIndicator() {
+  const sub = await getCurrentPushSub();
+  const dot = $('#pushDot');
+  const lbl = $('#pushBtnLabel');
+  if (dot) {
+    dot.className = sub ? 'dot ok' : 'dot';
+    dot.classList.toggle('hidden', !sub);
+  }
+  if (lbl) lbl.textContent = sub ? 'Alertas ON' : 'Alertas';
+}
+
+async function openPushPanel() {
+  const apple = isAppleMobile();
+  const standalone = isStandalone();
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const currentSub = await getCurrentPushSub();
+  let serverData = { publicKey: '', devices: [] };
+  try { serverData = await api('/api/push/public-key'); } catch { /* noop */ }
+  const devLabel = detectDeviceLabel();
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+
+  let statusHtml = '';
+  let actionHtml = '';
+
+  if (apple && !standalone) {
+    statusHtml = pill('warning', 'Instala la app en tu pantalla de inicio');
+    actionHtml = `
+      <div class="panel ios-guide">
+        <h2>Cómo instalar ALTUS en tu ${esc(devLabel)}</h2>
+        <p class="muted" style="margin:0 0 10px">Apple requiere abrir la app desde la pantalla de inicio para recibir notificaciones Push en iPhone y iPad:</p>
+        <ol class="guide-steps">
+          <li>En <strong>Safari</strong>, toca el botón <strong>Compartir</strong> (cuadro con flecha hacia arriba <code>↑</code>).</li>
+          <li>Desliza y selecciona <strong>Agregar a pantalla de inicio</strong> (<em>Add to Home Screen</em>).</li>
+          <li>Abre el nuevo icono de <strong>ALTUS</strong> desde tu pantalla de inicio y vuelve a tocar <strong>Alertas</strong> para activarlas.</li>
+        </ol>
+      </div>`;
+  } else if (!supported) {
+    statusHtml = pill('unknown', 'Navegador sin soporte Web Push');
+    actionHtml = `<div class="panel"><p class="muted" style="margin:0">Este navegador no soporta notificaciones Push. Usa Safari en iPhone/iPad (iOS 16.4+ agregada a pantalla de inicio), Chrome o Edge en HTTPS.</p></div>`;
+  } else if (perm === 'denied') {
+    statusHtml = pill('critical', 'Permiso bloqueado');
+    actionHtml = `<div class="panel"><p class="muted" style="margin:0">Las notificaciones están bloqueadas en los ajustes de tu ${esc(devLabel)}. Actívalas en <b>Ajustes → Notificaciones → ALTUS</b> y vuelve a intentarlo.</p></div>`;
+  } else if (currentSub) {
+    statusHtml = pill('ok', `Activas en este ${devLabel}`);
+    actionHtml = `
+      <div class="panel push-actions-card">
+        <p style="margin:0 0 10px">Este <b>${esc(devLabel)}</b> recibirá notificaciones instantáneas ante cualquier caída, alerta o pago próximo.</p>
+        <div class="toolbar-group">
+          <button id="pushTestBtn" class="btn-primary">🔔 Enviar notificación de prueba</button>
+          <button id="pushDisableBtn" class="ghost">Desactivar aquí</button>
+        </div>
+      </div>`;
+  } else {
+    statusHtml = pill('warning', `Desactivadas en este ${devLabel}`);
+    actionHtml = `
+      <div class="panel push-actions-card">
+        <p style="margin:0 0 10px">Activa las notificaciones push para recibir avisos en tu <b>${esc(devLabel)}</b> incluso con la pantalla bloqueada.</p>
+        <button id="pushEnableBtn" class="btn-primary btn-lg">🔔 Activar notificaciones en este ${esc(devLabel)}</button>
+      </div>`;
+  }
+
+  $('#drawerBody').innerHTML = `
+    <div>
+      <small>App iPhone · iPad · Web Push</small>
+      <h3>Notificaciones en tiempo real</h3>
+    </div>
+    <div>${statusHtml}</div>
+    ${actionHtml}
+    <div class="panel">
+      <h2>Qué notificaciones recibirás</h2>
+      <ul class="push-bullets">
+        <li><b>Dominios caídos o recuperados:</b> errores DNS, HTTP 500/503, timeouts y SSL vencido (Hostinger y Vercel).</li>
+        <li><b>Servicios e infraestructura:</b> deploys fallidos, proyectos pausados, CPU/RAM/disco al límite.</li>
+        <li><b>Pagos próximos:</b> resumen diario con renovaciones y cobros de los próximos 7 días.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h2>Tus dispositivos conectados (${serverData.devices?.length || 0})</h2>
+      <div class="list">
+        ${serverData.devices?.length ? serverData.devices.map((d) => `
+          <div class="row">
+            <span class="dot ok"></span>
+            <div class="main">
+              <div>${esc(d.deviceLabel)}${currentSub?.endpoint === d.endpoint ? ' <small>(este dispositivo)</small>' : ''}</div>
+              <small>Activado ${ago(d.createdAt)}${d.lastUsedAt ? ` · último envío ${ago(d.lastUsedAt)}` : ''}</small>
+            </div>
+          </div>`).join('') : '<div class="empty">Aún no hay dispositivos vinculados a tu cuenta.</div>'}
+      </div>
+    </div>`;
+
+  const enableBtn = $('#pushEnableBtn');
+  if (enableBtn) {
+    enableBtn.onclick = async () => {
+      enableBtn.disabled = true;
+      enableBtn.textContent = 'Activando…';
+      try {
+        const resPerm = await Notification.requestPermission();
+        if (resPerm !== 'granted') throw new Error('Permiso de notificaciones no concedido');
+        if (!swReg) await initServiceWorker();
+        await navigator.serviceWorker.ready;
+        const keyRes = await api('/api/push/public-key');
+        const sub = await swReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
+        });
+        const j = sub.toJSON();
+        await api('/api/push/subscribe', {
+          method: 'POST',
+          body: { endpoint: j.endpoint, keys: j.keys, deviceLabel: devLabel },
+        });
+        toast(`Notificaciones activadas en ${devLabel} ✓`);
+        await refreshPushIndicator();
+        await openPushPanel();
+      } catch (err) {
+        toast(err.message || 'No se pudieron activar las notificaciones');
+        enableBtn.disabled = false;
+        enableBtn.textContent = `🔔 Activar notificaciones en este ${devLabel}`;
+      }
+    };
+  }
+
+  const testBtn = $('#pushTestBtn');
+  if (testBtn) {
+    testBtn.onclick = async () => {
+      testBtn.disabled = true;
+      try {
+        await api('/api/push/test', { method: 'POST', body: { endpoint: currentSub?.endpoint } });
+        toast('Notificación de prueba enviada ✓');
+      } catch (err) {
+        toast(err.message || 'No se pudo enviar la prueba');
+      } finally {
+        testBtn.disabled = false;
+      }
+    };
+  }
+
+  const disBtn = $('#pushDisableBtn');
+  if (disBtn) {
+    disBtn.onclick = async () => {
+      disBtn.disabled = true;
+      try {
+        const ep = currentSub?.endpoint;
+        if (currentSub) await currentSub.unsubscribe();
+        if (ep) await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: ep } });
+        toast('Notificaciones desactivadas en este dispositivo');
+        await refreshPushIndicator();
+        await openPushPanel();
+      } catch (err) {
+        toast(err.message || 'Error al desactivar');
+        disBtn.disabled = false;
+      }
+    };
+  }
+
+  $('#drawer').classList.remove('hidden');
+}
+
+$('#pushBtn').onclick = () => openPushPanel();
+initServiceWorker();
+
 // ---------- Pantalla de Auth (Login / Registro) ----------
 function setAuthMode(mode) {
   const isReg = mode === 'register';
@@ -1528,6 +1736,12 @@ async function enterApp() {
   $('#authScreen').classList.add('hidden');
   $('#app').classList.remove('hidden');
   switchTab(state.tab);
+  refreshPushIndicator();
+  const deepId = new URLSearchParams(location.search).get('open');
+  if (deepId) {
+    history.replaceState({}, '', '/');
+    openResource(deepId).catch(() => {});
+  }
   clearInterval(start.i);
   start.i = setInterval(load, 60_000);
 }

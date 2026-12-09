@@ -1,13 +1,77 @@
 import http2 from 'node:http2';
 import { createPrivateKey, sign } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
+import webpush from 'web-push';
 import { config } from './config.js';
-import { listDevices, removeDevice } from './db.js';
+import {
+  countPendingIncidents, kvGet, kvSet, listDevices, listPushSubscriptions,
+  removeDevice, removePushSubscription, touchPushSubscription, type PushSubRow,
+} from './db.js';
 import { errMsg } from './lib/http.js';
 
 export interface Notice { title: string; body: string; level: 'info' | 'warning' | 'critical' | 'resolved'; resourceId?: string }
 
 const icon = { info: 'ℹ️', warning: '🟡', critical: '🔴', resolved: '🟢' } as const;
+
+// ---------- Web Push (VAPID · iOS 16.4+, iPadOS, Android, escritorio) ----------
+let vapidReady: { publicKey: string; privateKey: string } | null = null;
+
+function ensureVapid() {
+  if (vapidReady) return vapidReady;
+  let publicKey = process.env.VAPID_PUBLIC_KEY?.trim() || kvGet('vapid_public') || '';
+  let privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || kvGet('vapid_private') || '';
+  if (!publicKey || !privateKey) {
+    const keys = webpush.generateVAPIDKeys();
+    publicKey = keys.publicKey;
+    privateKey = keys.privateKey;
+    kvSet('vapid_public', publicKey);
+    kvSet('vapid_private', privateKey);
+    console.log('[webpush] Claves VAPID generadas y guardadas en SQLite');
+  }
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:altusmarketingdigital@gmail.com';
+  webpush.setVapidDetails(subject, publicKey, privateKey);
+  vapidReady = { publicKey, privateKey };
+  return vapidReady;
+}
+
+export function getVapidPublicKey(): string {
+  return ensureVapid().publicKey;
+}
+
+export async function sendWebPushToSub(sub: PushSubRow, n: Notice): Promise<boolean> {
+  ensureVapid();
+  const payload = JSON.stringify({
+    title: `${icon[n.level]} ${n.title}`,
+    body: n.body,
+    level: n.level,
+    resourceId: n.resourceId ?? '',
+    url: n.resourceId ? `/?open=${encodeURIComponent(n.resourceId)}` : '/',
+    badgeCount: countPendingIncidents(),
+  });
+  try {
+    await webpush.sendNotification(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+      payload,
+      { TTL: 3600, urgency: n.level === 'critical' ? 'high' : 'normal' },
+    );
+    touchPushSubscription(sub.endpoint);
+    return true;
+  } catch (e: any) {
+    const code = e?.statusCode;
+    if (code === 404 || code === 410) {
+      removePushSubscription(sub.endpoint);
+    } else {
+      console.error('[webpush]', code ?? '', errMsg(e));
+    }
+    return false;
+  }
+}
+
+async function webPushAll(n: Notice) {
+  const subs = listPushSubscriptions();
+  if (!subs.length) return;
+  await Promise.all(subs.map((s) => sendWebPushToSub(s, n)));
+}
 
 // ---------- Telegram ----------
 async function telegram(n: Notice) {
@@ -20,7 +84,7 @@ async function telegram(n: Notice) {
   }).catch((e) => console.error('[telegram]', errMsg(e)));
 }
 
-// ---------- Apple Push (APNs, token-based .p8) ----------
+// ---------- Apple Push (APNs, token-based .p8 para app nativa opcional) ----------
 let jwtCache: { token: string; at: number } | undefined;
 function apnsJwt(): string | undefined {
   const { keyId, teamId, keyPath } = config.apns;
@@ -72,5 +136,5 @@ async function apns(n: Notice) {
 
 export async function notify(n: Notice) {
   console.log(`[aviso] ${n.level} · ${n.title} · ${n.body}`);
-  await Promise.all([telegram(n), apns(n)]);
+  await Promise.all([webPushAll(n), telegram(n), apns(n)]);
 }

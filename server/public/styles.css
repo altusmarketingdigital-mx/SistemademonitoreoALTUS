@@ -1092,6 +1092,10 @@ html[data-theme="light"] .type-tag.database { color: #059669; }
   .form-actions button { flex: 1; }
 }
 
+.guide-steps { margin: 0; padding-left: 18px; display: grid; gap: 8px; line-height: 1.5; font-size: 13.5px; }
+.push-bullets { margin: 0; padding-left: 18px; display: grid; gap: 7px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.push-bullets b { color: var(--text); }
+
 /* Teléfonos muy pequeños (<= 400px) */
 @media (max-width: 400px) {
   .topbar-right button span { display: none; }

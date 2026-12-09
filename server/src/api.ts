@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { config } from './config.js';
 import {
   ackAllDownDomains, addDevice, countPendingIncidents, deleteManual, getDomainCheck, getResource, history,
-  listIncidents, listManual, listResources, listRuns, markAllIncidentsRead, markIncidentRead, markManualPaid,
-  removeDevice, saveManual, setDomainAck, type ManualPayment,
+  listIncidents, listManual, listPushSubscriptions, listResources, listRuns, markAllIncidentsRead, markIncidentRead,
+  markManualPaid, removeDevice, removePushSubscription, saveManual, savePushSubscription, setDomainAck,
+  type ManualPayment,
 } from './db.js';
 import {
   authenticateUser, countUsers, createSession, createUser, deleteUser, listUsers,
@@ -17,7 +18,7 @@ import { isRefreshing, providers, runAll } from './collector.js';
 import { checkAllDomains, checkSingleDomain, getDomainsOverview } from './domainMonitor.js';
 import { allPayments, monthlyEstimate, type PaymentItem } from './payments.js';
 import { worst } from './lib/evaluate.js';
-import { notify } from './notify.js';
+import { getVapidPublicKey, notify, sendWebPushToSub } from './notify.js';
 import type { Resource, Status } from './types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -369,7 +370,65 @@ export async function buildApi() {
     return { ok: true, message: 'Actualización iniciada' };
   });
 
-  // Registro de iPhone para notificaciones push
+  // ---------- Web Push (PWA iPhone / iPad / escritorio) ----------
+  app.get('/api/push/public-key', async (req) => {
+    const u = currentUser(req);
+    const mine = listPushSubscriptions(u.id);
+    return {
+      publicKey: getVapidPublicKey(),
+      devices: mine.map((d) => ({
+        endpoint: d.endpoint,
+        deviceLabel: d.device_label,
+        createdAt: d.created_at,
+        lastUsedAt: d.last_used_at,
+      })),
+    };
+  });
+
+  app.post<{ Body: { endpoint?: string; keys?: { p256dh?: string; auth?: string }; deviceLabel?: string } }>(
+    '/api/push/subscribe',
+    async (req, reply) => {
+      const u = currentUser(req);
+      const b = req.body;
+      if (!b?.endpoint || !b?.keys?.p256dh || !b?.keys?.auth) {
+        return reply.code(400).send({ error: 'Suscripción Push inválida' });
+      }
+      savePushSubscription({
+        endpoint: b.endpoint,
+        userId: u.id,
+        p256dh: b.keys.p256dh,
+        auth: b.keys.auth,
+        deviceLabel: b.deviceLabel || 'Dispositivo',
+      });
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Body: { endpoint?: string } }>('/api/push/unsubscribe', async (req) => {
+    if (req.body?.endpoint) removePushSubscription(req.body.endpoint);
+    return { ok: true };
+  });
+
+  app.post<{ Body?: { endpoint?: string } }>('/api/push/test', async (req, reply) => {
+    const u = currentUser(req);
+    const all = listPushSubscriptions(u.id);
+    const targets = req.body?.endpoint ? all.filter((s) => s.endpoint === req.body?.endpoint) : all;
+    if (!targets.length) return reply.code(400).send({ error: 'Primero activa las notificaciones en este dispositivo' });
+    const results = await Promise.all(
+      targets.map((s) =>
+        sendWebPushToSub(s, {
+          level: 'info',
+          title: 'ALTUS Monitor · Prueba exitosa',
+          body: 'Las alertas en tiempo real ya están activas en este dispositivo ✅',
+        }),
+      ),
+    );
+    const sent = results.filter(Boolean).length;
+    if (!sent) return reply.code(502).send({ error: 'No se pudo entregar la notificación push' });
+    return { ok: true, sent };
+  });
+
+  // Registro de iPhone para notificaciones push (app nativa opcional)
   app.post<{ Body: { token: string } }>('/api/devices', async (req, reply) => {
     if (!req.body?.token) return reply.code(400).send({ error: 'token requerido' });
     addDevice(req.body.token, 'ios');

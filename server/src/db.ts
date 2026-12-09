@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  device_label TEXT NOT NULL DEFAULT 'Dispositivo',
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
 `);
 
 // Migración segura para columnas nuevas en manual_payments e incidents
@@ -201,6 +210,44 @@ export const listRuns = () =>
 
 export const kvGet = (k: string) => (db.prepare('SELECT value FROM kv WHERE key=?').get(k) as { value: string } | undefined)?.value;
 export const kvSet = (k: string, v: string) => db.prepare('INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)').run(k, v);
+
+// ---------- suscripciones Web Push (iPhone / iPad / PWA) ----------
+export interface PushSubRow {
+  endpoint: string;
+  user_id: number;
+  p256dh: string;
+  auth: string;
+  device_label: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export function savePushSubscription(sub: {
+  endpoint: string;
+  userId: number;
+  p256dh: string;
+  auth: string;
+  deviceLabel: string;
+}) {
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT OR REPLACE INTO push_subscriptions(endpoint,user_id,p256dh,auth,device_label,created_at,last_used_at) VALUES(?,?,?,?,?,?,?)',
+  ).run(sub.endpoint, sub.userId, sub.p256dh, sub.auth, sub.deviceLabel || 'Dispositivo', now, now);
+}
+
+export function removePushSubscription(endpoint: string) {
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').run(endpoint);
+}
+
+export function touchPushSubscription(endpoint: string) {
+  db.prepare('UPDATE push_subscriptions SET last_used_at=? WHERE endpoint=?').run(new Date().toISOString(), endpoint);
+}
+
+export function listPushSubscriptions(userId?: number): PushSubRow[] {
+  return (userId !== undefined
+    ? db.prepare('SELECT * FROM push_subscriptions WHERE user_id=? ORDER BY created_at DESC').all(userId)
+    : db.prepare('SELECT * FROM push_subscriptions ORDER BY created_at DESC').all()) as unknown as PushSubRow[];
+}
 
 // ---------- monitoreo de dominios ----------
 export function upsertDomainCheck(d: DomainCheck) {

@@ -30,6 +30,7 @@
       <nav class="tabs" id="tabs">
         <button data-tab="summary" class="active">Resumen</button>
         <button data-tab="services">Servicios</button>
+        <button data-tab="domains">Dominios <span id="domBadge" class="badge hidden"></span></button>
         <button data-tab="payments">Pagos</button>
         <button data-tab="incidents">Incidentes <span id="incBadge" class="badge hidden"></span></button>
       </nav>
@@ -43,6 +44,7 @@
       <section id="tab-summary" class="tab">
         <div class="kpis" id="kpis"></div>
         <div class="providers" id="providerCards"></div>
+        <div id="domainSummaryBar" class="panel domain-bar hidden"></div>
         <div class="two-col">
           <div class="panel">
             <h2>Requiere atención</h2>
@@ -66,6 +68,39 @@
           <input id="search" type="search" placeholder="Buscar servicio…" />
         </div>
         <div class="grid" id="resourceGrid"></div>
+      </section>
+
+      <section id="tab-domains" class="tab hidden">
+        <div class="kpis" id="domainKpis"></div>
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="chips" id="domainProviderFilter"></div>
+            <div class="chips" id="domainTypeFilter"></div>
+          </div>
+          <div class="toolbar-group">
+            <input id="domainSearch" type="search" placeholder="Buscar dominio o proyecto…" />
+            <button id="checkDomainsBtn" class="small">↻ Verificar dominios</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Monitoreo en línea · Hostinger y Vercel <small id="domainMeta">—</small></h2>
+          </div>
+          <table class="table" id="domainsTable">
+            <thead>
+              <tr>
+                <th>Dominio</th>
+                <th>Plataforma</th>
+                <th>Estado</th>
+                <th>Diagnóstico</th>
+                <th>Latencia</th>
+                <th>SSL</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </section>
 
       <section id="tab-payments" class="tab hidden">

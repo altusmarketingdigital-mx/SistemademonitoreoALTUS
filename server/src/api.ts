@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { config } from './config.js';
 import {
-  addDevice, deleteManual, getResource, history, listIncidents, listManual, listResources,
+  addDevice, deleteManual, getDomainCheck, getResource, history, listIncidents, listManual, listResources,
   listRuns, markManualPaid, removeDevice, saveManual, type ManualPayment,
 } from './db.js';
 import { providers, runAll } from './collector.js';
+import { checkAllDomains, checkSingleDomain, getDomainsOverview } from './domainMonitor.js';
 import { allPayments, monthlyEstimate } from './payments.js';
 import { worst } from './lib/evaluate.js';
 import { notify } from './notify.js';
@@ -57,6 +58,7 @@ export async function buildApi() {
       upcomingPayments: payments.filter((p) => p.state === 'overdue' || (p.daysLeft !== undefined && p.daysLeft <= 30)).slice(0, 15),
       monthlyEstimate: monthlyEstimate(payments),
       openIncidents: listIncidents(50).filter((i) => !i.resolved_at).length,
+      domains: getDomainsOverview().summary,
       runs: listRuns(),
       providersConfigured: providers.filter((p) => p.enabled()).map((p) => p.id),
       generatedAt: new Date().toISOString(),
@@ -82,6 +84,39 @@ export async function buildApi() {
 
   app.get('/api/incidents', async () => listIncidents(200));
   app.get('/api/payments', async () => ({ items: allPayments(), monthlyEstimate: monthlyEstimate(allPayments()) }));
+
+  // Monitoreo de dominios (Hostinger y Vercel)
+  app.get<{ Querystring: { provider?: string; status?: string; custom?: string } }>('/api/domains', async (req) => {
+    const overview = getDomainsOverview();
+    let items = overview.items;
+    if (req.query.provider === 'both') items = items.filter((d) => d.providers.includes('hostinger') && d.providers.includes('vercel'));
+    else if (req.query.provider === 'hostinger' || req.query.provider === 'vercel') items = items.filter((d) => d.providers.includes(req.query.provider as 'hostinger' | 'vercel'));
+    if (req.query.status) items = items.filter((d) => d.status === req.query.status);
+    if (req.query.custom === '1') items = items.filter((d) => d.isCustomDomain);
+    return { summary: overview.summary, items };
+  });
+
+  app.get<{ Params: { host: string }; Querystring: { hours?: string } }>('/api/domains/:host', async (req, reply) => {
+    const host = decodeURIComponent(req.params.host).toLowerCase();
+    const item = getDomainCheck(host);
+    if (!item) return reply.code(404).send({ error: 'Dominio no encontrado' });
+    const hours = Number(req.query.hours ?? 24);
+    const latencyHistory = history(`domain:${host}`, 'latency', hours);
+    const incidents = listIncidents(500).filter((i) => i.resource_id === `domain:${host}`).slice(0, 20);
+    return { ...item, latencyHistory, incidents };
+  });
+
+  app.post('/api/domains/check', async () => {
+    checkAllDomains().catch(() => {});
+    return { ok: true, message: 'Verificación de dominios iniciada' };
+  });
+
+  app.post<{ Params: { host: string } }>('/api/domains/:host/check', async (req, reply) => {
+    const host = decodeURIComponent(req.params.host);
+    const res = await checkSingleDomain(host);
+    if (!res) return reply.code(404).send({ error: 'Dominio no encontrado' });
+    return res;
+  });
 
   app.get('/api/manual-payments', async () => listManual());
   app.post<{ Body: ManualPayment }>('/api/manual-payments', async (req, reply) => {

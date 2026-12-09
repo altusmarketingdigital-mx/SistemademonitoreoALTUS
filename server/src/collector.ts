@@ -14,6 +14,7 @@ import { neon } from './providers/neon.js';
 import { render } from './providers/render.js';
 import { httpChecks } from './providers/http.js';
 import { demo } from './providers/demo.js';
+import { checkAllDomains } from './domainMonitor.js';
 import type { Provider, Resource } from './types.js';
 
 export const providers: Provider[] = config.demo
@@ -75,7 +76,10 @@ export async function runProvider(p: Provider) {
   }
 }
 
-export const runAll = () => Promise.all(providers.map(runProvider));
+export const runAll = async () => {
+  await Promise.all(providers.map(runProvider));
+  if (!config.demo) await checkAllDomains().catch((e) => console.error('[domains] falló:', errMsg(e)));
+};
 
 /** Resumen diario de pagos próximos (una vez al día a DIGEST_HOUR, zona TZ). */
 async function dailyDigest() {

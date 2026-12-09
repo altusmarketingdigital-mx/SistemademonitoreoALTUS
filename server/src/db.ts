@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from './config.js';
-import type { Resource } from './types.js';
+import type { DomainCheck, Resource } from './types.js';
 
 mkdirSync(dirname(config.dbPath), { recursive: true });
 export const db = new DatabaseSync(config.dbPath);
@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS manual_payments (
 CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, platform TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS provider_runs (provider TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, errors TEXT, count INTEGER);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS domain_checks (
+  host TEXT PRIMARY KEY,
+  status TEXT,
+  online INTEGER,
+  json TEXT NOT NULL,
+  checked_at TEXT
+);
 `);
 
 // ---------- recursos ----------
@@ -140,3 +147,32 @@ export const listRuns = () =>
 
 export const kvGet = (k: string) => (db.prepare('SELECT value FROM kv WHERE key=?').get(k) as { value: string } | undefined)?.value;
 export const kvSet = (k: string, v: string) => db.prepare('INSERT OR REPLACE INTO kv(key,value) VALUES(?,?)').run(k, v);
+
+// ---------- monitoreo de dominios ----------
+export function upsertDomainCheck(d: DomainCheck) {
+  db.prepare('INSERT OR REPLACE INTO domain_checks(host,status,online,json,checked_at) VALUES(?,?,?,?,?)')
+    .run(d.host, d.status, d.online ? 1 : 0, JSON.stringify(d), d.checkedAt);
+  if (d.latencyMs != null) {
+    db.prepare('INSERT INTO samples(resource_id,key,value,ts) VALUES(?,?,?,?)')
+      .run(`domain:${d.host}`, 'latency', d.latencyMs, Date.now());
+  }
+}
+
+export function getDomainCheck(host: string): DomainCheck | undefined {
+  const row = db.prepare('SELECT json FROM domain_checks WHERE host=?').get(host) as { json: string } | undefined;
+  return row ? JSON.parse(row.json) : undefined;
+}
+
+export function listDomainChecks(): DomainCheck[] {
+  const rows = db.prepare('SELECT json FROM domain_checks ORDER BY host').all() as { json: string }[];
+  return rows.map((r) => JSON.parse(r.json));
+}
+
+export function pruneDomainChecks(activeHosts: string[]) {
+  const keep = new Set(activeHosts);
+  const existing = db.prepare('SELECT host FROM domain_checks').all() as { host: string }[];
+  const del = db.prepare('DELETE FROM domain_checks WHERE host=?');
+  for (const { host } of existing) {
+    if (!keep.has(host)) del.run(host);
+  }
+}

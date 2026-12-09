@@ -121,7 +121,9 @@ export const vercel: Provider = {
             const state = last.readyState ?? last.state;
             r.status = deployStatus(state);
             r.statusText = state;
-            r.publicUrl = p.targets?.production?.alias?.[0] ? `https://${p.targets.production.alias[0]}` : `https://${last.url}`;
+            const aliases: string[] = Array.isArray(p.targets?.production?.alias) ? p.targets.production.alias.filter(Boolean) : [];
+            if (aliases.length) r.details.aliases = aliases;
+            r.publicUrl = aliases[0] ? `https://${aliases[0]}` : `https://${last.url}`;
             if (state === 'ERROR') r.reasons.push('Último deploy de producción falló');
             if (last.ready && last.buildingAt) {
               r.performance.push(metric('build_time', 'Duración del build', (last.ready - last.buildingAt) / 1000, 's'));

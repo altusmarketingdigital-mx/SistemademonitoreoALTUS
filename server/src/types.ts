@@ -73,3 +73,34 @@ export interface Provider {
   enabled(): boolean;
   collect(): Promise<CollectResult>;
 }
+
+export interface DomainSource {
+  provider: 'hostinger' | 'vercel';
+  kind: ResourceKind;
+  resourceId: string;
+  resourceName: string;
+  providerStatus: Status;
+  providerStatusText: string;
+  providerReasons: string[];
+  dashboardUrl?: string;
+}
+
+export interface DomainCheck {
+  host: string;
+  url: string;
+  finalUrl?: string;
+  providers: ('hostinger' | 'vercel')[];
+  sources: DomainSource[];
+  isCustomDomain: boolean;
+  online: boolean;
+  status: Status;
+  httpStatus?: number;
+  latencyMs?: number;
+  sslExpiresAt?: string;
+  sslDays?: number;
+  sslIssuer?: string;
+  errorCode?: string;
+  diagnosis: string;
+  reasons: string[];
+  checkedAt: string;
+}

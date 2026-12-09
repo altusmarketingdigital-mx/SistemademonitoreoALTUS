@@ -145,3 +145,27 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; display: grid; gap: 16p
 .range { display: flex; gap: 6px; }
 
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 30; }
+
+/* domains */
+.kpi.clickable { cursor: pointer; transition: border-color .15s ease; }
+.kpi.clickable:hover { border-color: var(--accent); }
+.kpi.clickable.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.domain-bar-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.domain-bar-main > div:first-child { display: grid; gap: 2px; }
+.domain-bar-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toolbar-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#domainSearch { min-width: 220px; }
+.dom-row { cursor: pointer; }
+.dom-row:hover { background: var(--surface-2); }
+.dom-name { display: flex; align-items: center; gap: 8px; }
+.dom-sub { display: block; margin-left: 18px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-link { font-size: 12px; opacity: .75; }
+.ext-link:hover { opacity: 1; }
+.prov-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.prov-tag { display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 550; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+.prov-tag.hostinger { color: #673de6; border-color: color-mix(in srgb, #673de6 35%, var(--border)); background: color-mix(in srgb, #673de6 10%, var(--surface)); }
+.prov-tag.vercel { color: var(--text); }
+.diag { max-width: 340px; }
+.diag small { display: block; margin-top: 2px; color: var(--muted); }
+.ssl-ok { color: var(--ok); font-weight: 550; }
+.drawer-status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

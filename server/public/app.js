@@ -1658,6 +1658,284 @@ async function openPushPanel() {
 $('#pushBtn').onclick = () => openPushPanel();
 initServiceWorker();
 
+// ---------- Widget para Mac / iPhone / iPad ----------
+function buildScriptableCode(baseUrl, token) {
+  return `// ALTUS Monitor · Widget para Mac, iPhone y iPad (Scriptable)
+const BASE_URL = "${baseUrl}";
+const TOKEN = "${token}";
+
+async function loadData() {
+  const req = new Request(\`\${BASE_URL}/api/widget?token=\${encodeURIComponent(TOKEN)}\`);
+  req.timeoutInterval = 12;
+  return await req.loadJSON();
+}
+
+function statusColor(s) {
+  if (s === "critical" || s === "overdue") return new Color("#f87171");
+  if (s === "warning" || s === "due_soon") return new Color("#fbbf24");
+  return new Color("#34d399");
+}
+
+function daysTxt(d) {
+  if (d == null) return "";
+  if (d < 0) return \`venc. \${-d}d\`;
+  if (d === 0) return "hoy";
+  if (d === 1) return "mañana";
+  return \`en \${d}d\`;
+}
+
+const w = new ListWidget();
+w.url = BASE_URL;
+w.setPadding(14, 15, 14, 15);
+const bg = new LinearGradient();
+bg.colors = [new Color("#0a1020"), new Color("#0f1c3f")];
+bg.locations = [0, 1];
+w.backgroundGradient = bg;
+
+try {
+  const d = await loadData();
+  const fam = config.widgetFamily || "medium";
+
+  // Header
+  const head = w.addStack();
+  head.centerAlignContent();
+  const title = head.addText("ALTUS");
+  title.font = Font.heavySystemFont(13);
+  title.textColor = Color.white();
+  head.addSpacer(6);
+  const dot = head.addText("● " + d.statusLabel);
+  dot.font = Font.semiboldSystemFont(11);
+  dot.textColor = statusColor(d.overall);
+  head.addSpacer();
+  const upd = head.addText(new Date(d.updatedAt).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" }));
+  upd.font = Font.systemFont(10);
+  upd.textColor = new Color("#94a3b8");
+
+  w.addSpacer(8);
+
+  // KPIs
+  const row = w.addStack();
+  row.spacing = 8;
+  const addKpi = (val, label, color) => {
+    const box = row.addStack();
+    box.layoutVertically();
+    box.backgroundColor = new Color("#182235", 0.9);
+    box.cornerRadius = 10;
+    box.setPadding(6, 8, 6, 8);
+    const v = box.addText(String(val));
+    v.font = Font.boldSystemFont(fam === "small" ? 16 : 18);
+    v.textColor = color;
+    const l = box.addText(label);
+    l.font = Font.mediumSystemFont(9);
+    l.textColor = new Color("#94a3b8");
+  };
+  addKpi(d.domains.online, "En línea", new Color("#34d399"));
+  addKpi(d.domains.downPending, "Caídos", d.domains.downPending > 0 ? new Color("#f87171") : new Color("#94a3b8"));
+  if (fam !== "small") {
+    addKpi(d.pendingIncidents, "Pendientes", d.pendingIncidents > 0 ? new Color("#fbbf24") : new Color("#94a3b8"));
+  }
+
+  // Alertas y pagos en Medium / Large
+  if (fam !== "small") {
+    w.addSpacer(8);
+    const maxItems = fam === "large" ? 4 : 2;
+    if (d.topAlerts && d.topAlerts.length) {
+      const h = w.addText("ALERTAS PRIORITARIAS");
+      h.font = Font.boldSystemFont(9);
+      h.textColor = new Color("#22d3ee");
+      w.addSpacer(3);
+      for (const a of d.topAlerts.slice(0, maxItems)) {
+        const line = w.addStack();
+        line.centerAlignContent();
+        const t = line.addText(\`● \${a.name}\`);
+        t.font = Font.mediumSystemFont(11);
+        t.textColor = statusColor(a.status);
+        t.lineLimit = 1;
+        line.addSpacer();
+        const p = line.addText(a.provider);
+        p.font = Font.systemFont(10);
+        p.textColor = new Color("#94a3b8");
+      }
+    }
+    if (fam === "large" && d.nextPayments && d.nextPayments.length) {
+      w.addSpacer(8);
+      const hp = w.addText("PRÓXIMOS PAGOS");
+      hp.font = Font.boldSystemFont(9);
+      hp.textColor = new Color("#22d3ee");
+      w.addSpacer(3);
+      for (const p of d.nextPayments.slice(0, 4)) {
+        const line = w.addStack();
+        line.centerAlignContent();
+        const t = line.addText(\`● \${p.domain || p.service}\`);
+        t.font = Font.mediumSystemFont(11);
+        t.textColor = Color.white();
+        t.lineLimit = 1;
+        line.addSpacer();
+        const m = line.addText(\`\${daysTxt(p.daysLeft)}\${p.amount ? \` · $\${Math.round(p.amount)}\` : ""}\`);
+        m.font = Font.systemFont(10);
+        m.textColor = statusColor(p.state);
+      }
+    }
+  }
+} catch (err) {
+  const e = w.addText("ALTUS · Sin conexión");
+  e.textColor = new Color("#f87171");
+  e.font = Font.semiboldSystemFont(12);
+}
+
+if (config.runsInWidget) {
+  Script.setWidget(w);
+} else {
+  await w.presentMedium();
+}
+Script.complete();
+`;
+}
+
+function buildSwiftBarCode(baseUrl, token) {
+  return `#!/usr/bin/env bash
+# <xbar.title>ALTUS Monitor</xbar.title>
+# <xbar.version>v1.0</xbar.version>
+# <xbar.author>ALTUS Marketing Digital</xbar.author>
+# <xbar.desc>Estado en vivo de servidores, dominios y pagos en la barra de menú de Mac</xbar.desc>
+# <swiftbar.hideAbout>true</swiftbar.hideAbout>
+# <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
+
+BASE_URL="${baseUrl}"
+TOKEN="${token}"
+
+JSON=$(curl -fsS --max-time 10 "\${BASE_URL}/api/widget?token=\${TOKEN}" 2>/dev/null)
+if [ -z "$JSON" ]; then
+  echo "ALTUS ! | color=#f87171"
+  echo "---"
+  echo "Sin conexión con \${BASE_URL} | color=#f87171"
+  echo "Abrir ALTUS Monitor | href=\${BASE_URL}"
+  exit 0
+fi
+
+python3 - "$BASE_URL" <<'PY' "$JSON"
+import json, sys
+base = sys.argv[1]
+d = json.loads(sys.argv[2])
+overall = d.get("overall", "ok")
+dom = d.get("domains", {})
+down = dom.get("downPending", 0)
+inc = d.get("pendingIncidents", 0)
+
+color = "#34d399" if overall == "ok" else "#fbbf24" if overall == "warning" else "#f87171"
+icon = "●"
+badge = f" {down}↓" if down else (f" {inc}!" if inc else "")
+print(f"{icon} ALTUS{badge} | color={color}")
+print("---")
+print(f"Estado: {d.get('statusLabel')} ({d.get('resources',{}).get('total',0)} recursos) | color={color}")
+print(f"Dominios: {dom.get('online',0)} en línea · {dom.get('warning',0)} atención · {down} caídos pendientes")
+print(f"Incidentes pendientes: {inc}")
+
+alerts = d.get("topAlerts") or []
+if alerts:
+    print("---")
+    print("Alertas prioritarias")
+    for a in alerts[:5]:
+        ac = "#f87171" if a.get("status") == "critical" else "#fbbf24"
+        msg = (a.get("message") or "")[:55]
+        print(f"• {a.get('name')} ({a.get('provider')}) — {msg} | color={ac} href={base}/?open={a.get('resourceId','')}")
+
+pays = d.get("nextPayments") or []
+if pays:
+    print("---")
+    print("Próximos pagos (30 días)")
+    for p in pays[:5]:
+        lbl = p.get("domain") or p.get("service")
+        dl = p.get("daysLeft")
+        when = "hoy" if dl == 0 else (f"venc. {-dl}d" if (dl is not None and dl < 0) else f"en {dl}d")
+        amt = f" · {p['amount']} {p.get('currency','')}" if p.get("amount") else ""
+        print(f"• {lbl} ({when}{amt}) | href={base}")
+
+print("---")
+print(f"Abrir ALTUS Monitor | href={base}")
+print("Actualizar ahora | refresh=true")
+PY
+`;
+}
+
+async function openMacWidgetPanel() {
+  setMobileMenu(false);
+  let tokData = { token: '', canRotate: false };
+  try { tokData = await api('/api/widget/token'); } catch (e) { toast(e.message || 'Sin permiso'); return; }
+  const baseUrl = location.origin;
+  const widgetUrl = `${baseUrl}/widget.html?token=${encodeURIComponent(tokData.token)}`;
+
+  $('#drawerBody').innerHTML = `
+    <div>
+      <small>macOS · iPhone · iPad</small>
+      <h3>Widgets para Mac</h3>
+    </div>
+    <div class="panel">
+      <h2>1. Escritorio de Mac / iPhone / iPad (Scriptable)</h2>
+      <p class="muted" style="margin:0 0 10px">Instala <b>Scriptable</b> (gratis en Mac App Store / App Store), crea un script nuevo, pega el código y agrega el widget a tu Escritorio o Centro de Notificaciones de Mac.</p>
+      <div class="toolbar-group">
+        <button id="copyScriptableBtn" class="btn-primary small">📋 Copiar código Scriptable</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>2. Barra de Menú de Mac (SwiftBar)</h2>
+      <p class="muted" style="margin:0 0 10px">Coloca <b>● ALTUS</b> arriba junto al reloj de tu Mac con menú desplegable de dominios caídos y pagos próximos. Instala <b>SwiftBar</b> y guarda este archivo en tu carpeta de plugins:</p>
+      <div class="toolbar-group">
+        <button id="downloadSwiftBarBtn" class="btn-primary small">⬇ Descargar altus-monitor.1m.sh</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>3. Vista Web Widget compacta</h2>
+      <p class="muted" style="margin:0 0 10px">URL lista para apps de Web Widgets en Mac (WidgetWall, Overview) o ventana flotante:</p>
+      <div class="toolbar-group">
+        <a href="${esc(widgetUrl)}" target="_blank" rel="noopener"><button type="button" class="small ghost">Abrir /widget.html ↗</button></a>
+        <button id="copyWidgetUrlBtn" class="small ghost">📋 Copiar URL</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Token permanente de Widget</h2>
+      <p class="muted" style="margin:0 0 8px">Usado también por la extensión nativa <b>AltusWidget (Xcode / WidgetKit)</b>:</p>
+      <code style="display:block;padding:8px 10px;overflow-wrap:anywhere;margin-bottom:10px">${esc(tokData.token)}</code>
+      <div class="toolbar-group">
+        <button id="copyWidgetTokBtn" class="small ghost">📋 Copiar token</button>
+        ${tokData.canRotate ? '<button id="rotateWidgetTokBtn" class="small danger">↻ Regenerar token</button>' : ''}
+      </div>
+    </div>`;
+
+  $('#copyScriptableBtn').onclick = async () => {
+    await navigator.clipboard.writeText(buildScriptableCode(baseUrl, tokData.token));
+    toast('Código Scriptable copiado ✓ (ya incluye tu URL y token)');
+  };
+  $('#downloadSwiftBarBtn').onclick = () => {
+    const blob = new Blob([buildSwiftBarCode(baseUrl, tokData.token)], { type: 'text/x-shellscript' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'altus-monitor.1m.sh';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('Plugin SwiftBar descargado (hazlo ejecutable con chmod +x)');
+  };
+  $('#copyWidgetUrlBtn').onclick = async () => {
+    await navigator.clipboard.writeText(widgetUrl);
+    toast('URL del widget copiada ✓');
+  };
+  $('#copyWidgetTokBtn').onclick = async () => {
+    await navigator.clipboard.writeText(tokData.token);
+    toast('Token copiado ✓');
+  };
+  const rotBtn = $('#rotateWidgetTokBtn');
+  if (rotBtn) {
+    rotBtn.onclick = async () => {
+      if (!confirm('¿Regenerar el token? Los widgets existentes deberán actualizarse con el nuevo token.')) return;
+      await api('/api/widget/token/rotate', { method: 'POST' });
+      toast('Token regenerado');
+      await openMacWidgetPanel();
+    };
+  }
+  $('#drawer').classList.remove('hidden');
+}
+$('#macWidgetBtn')?.addEventListener('click', () => openMacWidgetPanel());
+
 // ---------- Pantalla de Auth (Login / Registro) ----------
 function setAuthMode(mode) {
   const isReg = mode === 'register';

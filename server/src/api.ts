@@ -11,8 +11,9 @@ import {
   type ManualPayment,
 } from './db.js';
 import {
-  authenticateUser, countUsers, createSession, createUser, deleteUser, listUsers,
-  resolveAuth, revokeSession, updateUser, type PublicUser, type UserPermissions, type UserRole,
+  authenticateUser, countUsers, createSession, createUser, deleteUser, getWidgetToken, listUsers,
+  resolveAuth, revokeSession, rotateWidgetToken, updateUser, verifyWidgetToken,
+  type PublicUser, type UserPermissions, type UserRole,
 } from './auth.js';
 import { isRefreshing, providers, runAll } from './collector.js';
 import { checkAllDomains, checkSingleDomain, getDomainsOverview } from './domainMonitor.js';
@@ -86,7 +87,7 @@ function attachDomainPayment(d: any, payMap: Map<string, PaymentItem> | null) {
   };
 }
 
-const PUBLIC_API_PREFIXES = ['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/register', '/api/auth/logout'];
+const PUBLIC_API_PREFIXES = ['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/widget'];
 
 export async function buildApi() {
   const app = Fastify({ logger: false });
@@ -105,6 +106,108 @@ export async function buildApi() {
   const currentUser = (req: FastifyRequest): PublicUser => reqUsers.get(req)!;
 
   app.get('/api/health', async () => ({ ok: true, demo: config.demo, time: new Date().toISOString() }));
+
+  // ---------- Widget compacto (Mac / Scriptable / SwiftBar / WidgetKit / /widget.html) ----------
+  app.get<{ Querystring: { token?: string } }>('/api/widget', async (req, reply) => {
+    const user = reqUsers.get(req);
+    const widgetOk = verifyWidgetToken(req.query.token || req.headers.authorization);
+    if (!user && !widgetOk) {
+      return reply.code(401).send({ error: 'Token de widget inválido' });
+    }
+
+    const allRes = user ? filterResources(user, listResources()) : listResources();
+    const counts: Record<Status, number> = { ok: 0, warning: 0, critical: 0, unknown: 0 };
+    const byProvider: Record<string, { status: Status; total: number; critical: number; warning: number }> = {};
+    for (const r of allRes) {
+      counts[r.status]++;
+      const p = (byProvider[r.provider] ??= { status: 'ok', total: 0, critical: 0, warning: 0 });
+      p.total++;
+      if (r.status === 'critical') p.critical++;
+      if (r.status === 'warning') p.warning++;
+      p.status = worst(p.status, r.status);
+    }
+
+    const domOverview = getDomainsOverview();
+    const pendingDown = domOverview.items.filter((d) => d.status === 'critical' && !d.acknowledgedAt);
+    const pendingInc = countPendingIncidents();
+
+    const canPay = !user || canViewDomainPayments(user);
+    const rawPay = canPay ? (user ? filterPayments(user, allPayments()) : allPayments()) : [];
+    const nextPayments = rawPay
+      .filter((p) => p.dueDate && (p.state === 'overdue' || (p.daysLeft !== undefined && p.daysLeft <= 30)))
+      .slice(0, 5)
+      .map((p) => ({
+        dueDate: p.dueDate,
+        daysLeft: p.daysLeft ?? null,
+        category: p.category,
+        provider: p.provider,
+        service: p.service,
+        domain: p.domain ?? null,
+        amount: p.amount ?? null,
+        currency: p.currency ?? null,
+        state: p.state,
+        autoRenew: p.autoRenew ?? null,
+      }));
+
+    const topAlerts = [
+      ...pendingDown.slice(0, 4).map((d) => ({
+        kind: 'domain',
+        name: d.host,
+        provider: d.providers.join('+'),
+        status: 'critical' as Status,
+        message: d.diagnosis,
+        resourceId: `domain:${d.host}`,
+      })),
+      ...allRes
+        .filter((r) => r.status === 'critical' || r.status === 'warning')
+        .sort((a, b) => (a.status === 'critical' ? -1 : 1) - (b.status === 'critical' ? -1 : 1))
+        .slice(0, 4)
+        .map((r) => ({
+          kind: r.kind,
+          name: r.name,
+          provider: r.provider,
+          status: r.status,
+          message: r.reasons[0] || r.statusText,
+          resourceId: r.id,
+        })),
+    ].slice(0, 5);
+
+    const overall: Status = pendingDown.length > 0 || counts.critical > 0
+      ? 'critical'
+      : domOverview.summary.warning > 0 || counts.warning > 0
+        ? 'warning'
+        : 'ok';
+
+    return {
+      brand: 'ALTUS Monitor',
+      overall,
+      statusLabel: overall === 'ok' ? 'Todo en línea' : overall === 'warning' ? 'Atención' : 'Alertas críticas',
+      resources: { total: allRes.length, ...counts },
+      domains: {
+        total: domOverview.summary.total,
+        online: domOverview.summary.online,
+        warning: domOverview.summary.warning,
+        downPending: domOverview.summary.downPending,
+        downAck: domOverview.summary.downAck,
+      },
+      pendingIncidents: pendingInc,
+      byProvider,
+      topAlerts,
+      nextPayments,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  app.get('/api/widget/token', async (req, reply) => {
+    const u = currentUser(req);
+    if (!canViewDomains(u) && !canViewServices(u)) return reply.code(403).send({ error: 'Sin permiso' });
+    return { token: getWidgetToken(), canRotate: isAdmin(u) };
+  });
+
+  app.post('/api/widget/token/rotate', async (req, reply) => {
+    if (!isAdmin(currentUser(req))) return reply.code(403).send({ error: 'Solo administradores' });
+    return { token: rotateWidgetToken() };
+  });
 
   // ---------- Autenticación ----------
   app.get('/api/auth/status', async (req) => {

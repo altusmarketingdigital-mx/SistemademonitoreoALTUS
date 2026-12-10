@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { config } from './config.js';
-import { db } from './db.js';
+import { db, kvGet, kvSet } from './db.js';
 
 export type UserRole = 'admin' | 'member';
 
@@ -276,4 +276,29 @@ export function deleteUser(id: number, actorId: number) {
   }
   revokeUserSessions(id);
   db.prepare('DELETE FROM users WHERE id=?').run(id);
+}
+
+// ---------- Token de solo lectura para Widgets (Mac / iOS / SwiftBar / Scriptable) ----------
+export function getWidgetToken(): string {
+  let tok = kvGet('widget_token');
+  if (!tok) {
+    tok = `altw_${randomBytes(24).toString('hex')}`;
+    kvSet('widget_token', tok);
+  }
+  return tok;
+}
+
+export function rotateWidgetToken(): string {
+  const tok = `altw_${randomBytes(24).toString('hex')}`;
+  kvSet('widget_token', tok);
+  return tok;
+}
+
+export function verifyWidgetToken(candidate?: string): boolean {
+  const raw = (candidate ?? '').replace(/^Bearer\s+/i, '').trim();
+  if (!raw) return false;
+  const want = getWidgetToken();
+  const a = Buffer.from(raw);
+  const b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

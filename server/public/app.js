@@ -1858,6 +1858,93 @@ PY
 `;
 }
 
+function buildUbersichtCode(baseUrl, token) {
+  return `// ALTUS Monitor · Widget de Escritorio para macOS Sequoia (Übersicht)
+const BASE_URL = "${baseUrl}";
+const TOKEN = "${token}";
+
+export const refreshFrequency = 60000;
+export const command = \`curl -fsS --max-time 10 "\${BASE_URL}/api/widget?token=\${TOKEN}" || echo '{"error":"Sin conexión"}'\`;
+
+export const className = \`
+  top: 28px;
+  right: 28px;
+  width: 310px;
+  color: #f1f5f9;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  user-select: none;
+  z-index: 1;
+\`;
+
+const statusColor = (s) =>
+  s === "critical" || s === "overdue" ? "#f87171" : s === "warning" || s === "due_soon" ? "#fbbf24" : "#34d399";
+const daysTxt = (d) =>
+  d == null ? "" : d < 0 ? \`venc. \${-d}d\` : d === 0 ? "hoy" : d === 1 ? "mañana" : \`en \${d}d\`;
+
+export const render = ({ output, error }) => {
+  let d = null;
+  try { d = JSON.parse(output || "{}"); } catch { d = { error: "Sin datos" }; }
+  const boxStyle = {
+    background: "linear-gradient(150deg, rgba(10,16,32,0.88), rgba(15,28,63,0.86))",
+    backdropFilter: "blur(18px)",
+    WebkitBackdropFilter: "blur(18px)",
+    border: "1px solid rgba(148,163,184,0.22)",
+    borderRadius: "18px",
+    padding: "14px 16px",
+    boxShadow: "0 16px 40px rgba(2,6,23,0.45)",
+  };
+  if (error || !d || d.error) {
+    return (
+      <div style={boxStyle}>
+        <div style={{ fontWeight: 800, letterSpacing: "2px", fontSize: "13px" }}>ALTUS</div>
+        <div style={{ color: "#f87171", fontSize: "12px", marginTop: "6px" }}>{d?.error || "Sin conexión"}</div>
+      </div>
+    );
+  }
+  const col = statusColor(d.overall);
+  const kpiStyle = { flex: 1, background: "rgba(24,34,53,0.85)", border: "1px solid rgba(148,163,184,0.14)", borderRadius: "10px", padding: "7px 8px" };
+  return (
+    <div style={boxStyle}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
+          <span style={{ fontWeight: 800, letterSpacing: "2.2px", fontSize: "13px" }}>ALTUS</span>
+          <span style={{ color: col, fontSize: "11px", fontWeight: 600 }}>● {d.statusLabel}</span>
+        </div>
+        <span style={{ fontSize: "10px", color: "#94a3b8" }}>{new Date(d.updatedAt).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })}</span>
+      </div>
+      <div style={{ display: "flex", gap: "7px", marginBottom: "10px" }}>
+        <div style={kpiStyle}><div style={{ fontSize: "18px", fontWeight: 700, color: "#34d399" }}>{d.domains?.online ?? 0}</div><div style={{ fontSize: "9.5px", color: "#94a3b8" }}>En línea</div></div>
+        <div style={kpiStyle}><div style={{ fontSize: "18px", fontWeight: 700, color: d.domains?.downPending > 0 ? "#f87171" : "#94a3b8" }}>{d.domains?.downPending ?? 0}</div><div style={{ fontSize: "9.5px", color: "#94a3b8" }}>Caídos</div></div>
+        <div style={kpiStyle}><div style={{ fontSize: "18px", fontWeight: 700, color: d.pendingIncidents > 0 ? "#fbbf24" : "#94a3b8" }}>{d.pendingIncidents ?? 0}</div><div style={{ fontSize: "9.5px", color: "#94a3b8" }}>Pendientes</div></div>
+      </div>
+      {d.topAlerts?.length > 0 && (
+        <div style={{ marginBottom: "9px" }}>
+          <div style={{ fontSize: "9.5px", fontWeight: 700, letterSpacing: "0.08em", color: "#22d3ee", marginBottom: "4px" }}>ALERTAS PRIORITARIAS</div>
+          {d.topAlerts.slice(0, 3).map((a, i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", marginBottom: "3px", gap: "8px" }}>
+              <span style={{ color: statusColor(a.status), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>● {a.name}</span>
+              <span style={{ color: "#94a3b8", fontSize: "10px", flexShrink: 0 }}>{a.provider}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {d.nextPayments?.length > 0 && (
+        <div>
+          <div style={{ fontSize: "9.5px", fontWeight: 700, letterSpacing: "0.08em", color: "#22d3ee", marginBottom: "4px" }}>PRÓXIMOS PAGOS</div>
+          {d.nextPayments.slice(0, 3).map((p, i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", marginBottom: "3px", gap: "8px" }}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>● {p.domain || p.service}</span>
+              <span style={{ color: statusColor(p.state), fontSize: "10.5px", flexShrink: 0 }}>{daysTxt(p.daysLeft)}{p.amount ? \` · $\${Math.round(p.amount)}\` : ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+`;
+}
+
 async function openMacWidgetPanel() {
   setMobileMenu(false);
   let tokData = { token: '', canRotate: false };
@@ -1867,26 +1954,33 @@ async function openMacWidgetPanel() {
 
   $('#drawerBody').innerHTML = `
     <div>
-      <small>macOS · iPhone · iPad</small>
+      <small>macOS Sequoia · iPhone · iPad</small>
       <h3>Widgets para Mac</h3>
     </div>
     <div class="panel">
-      <h2>1. Escritorio de Mac / iPhone / iPad (Scriptable)</h2>
-      <p class="muted" style="margin:0 0 10px">Instala <b>Scriptable</b> (gratis en Mac App Store / App Store), crea un script nuevo, pega el código y agrega el widget a tu Escritorio o Centro de Notificaciones de Mac.</p>
+      <h2>1. Escritorio de Mac Sequoia (Übersicht · gratis)</h2>
+      <p class="muted" style="margin:0 0 10px">Funciona directo en cualquier Mac (Intel o Apple Silicon, macOS Sequoia 15.6). Instala <a href="https://tracesof.net/uebersicht/" target="_blank" rel="noopener">Übersicht ↗</a>, descarga este archivo y colócalo en su carpeta de widgets:</p>
       <div class="toolbar-group">
-        <button id="copyScriptableBtn" class="btn-primary small">📋 Copiar código Scriptable</button>
+        <button id="downloadUbersichtBtn" class="btn-primary small">⬇ Descargar altus-monitor.jsx</button>
       </div>
     </div>
     <div class="panel">
-      <h2>2. Barra de Menú de Mac (SwiftBar)</h2>
-      <p class="muted" style="margin:0 0 10px">Coloca <b>● ALTUS</b> arriba junto al reloj de tu Mac con menú desplegable de dominios caídos y pagos próximos. Instala <b>SwiftBar</b> y guarda este archivo en tu carpeta de plugins:</p>
+      <h2>2. Barra de Menú de Mac (SwiftBar · gratis)</h2>
+      <p class="muted" style="margin:0 0 10px">Coloca <b>● ALTUS</b> arriba junto al reloj de tu Mac con menú desplegable de dominios caídos y pagos próximos. Instala <a href="https://swiftbar.app" target="_blank" rel="noopener">SwiftBar ↗</a> y guarda este archivo en tu carpeta de plugins:</p>
       <div class="toolbar-group">
         <button id="downloadSwiftBarBtn" class="btn-primary small">⬇ Descargar altus-monitor.1m.sh</button>
       </div>
     </div>
     <div class="panel">
-      <h2>3. Vista Web Widget compacta</h2>
-      <p class="muted" style="margin:0 0 10px">URL lista para apps de Web Widgets en Mac (WidgetWall, Overview) o ventana flotante:</p>
+      <h2>3. Escritorio vía iPhone (Continuidad de Sequoia + Scriptable)</h2>
+      <p class="muted" style="margin:0 0 10px">Instala <b>Scriptable</b> en tu <b>iPhone</b>, pega este código y luego en tu Mac haz <em>clic derecho en el Escritorio → Editar widgets → Scriptable</em> (macOS Sequoia muestra tus widgets del iPhone directo en el Escritorio):</p>
+      <div class="toolbar-group">
+        <button id="copyScriptableBtn" class="small ghost">📋 Copiar código Scriptable</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>4. App en el Dock / Web Widget compacto</h2>
+      <p class="muted" style="margin:0 0 10px">En <b>Safari de Mac</b> ve a <em>Archivo → Agregar al Dock</em> para tener ALTUS como app de escritorio, o usa esta URL compacta en cualquier Web Widget:</p>
       <div class="toolbar-group">
         <a href="${esc(widgetUrl)}" target="_blank" rel="noopener"><button type="button" class="small ghost">Abrir /widget.html ↗</button></a>
         <button id="copyWidgetUrlBtn" class="small ghost">📋 Copiar URL</button>
@@ -1902,6 +1996,15 @@ async function openMacWidgetPanel() {
       </div>
     </div>`;
 
+  $('#downloadUbersichtBtn').onclick = () => {
+    const blob = new Blob([buildUbersichtCode(baseUrl, tokData.token)], { type: 'text/javascript' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'altus-monitor.jsx';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('altus-monitor.jsx descargado ✓ (muévelo a la carpeta de widgets de Übersicht)');
+  };
   $('#copyScriptableBtn').onclick = async () => {
     await navigator.clipboard.writeText(buildScriptableCode(baseUrl, tokData.token));
     toast('Código Scriptable copiado ✓ (ya incluye tu URL y token)');

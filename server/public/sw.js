@@ -1,6 +1,6 @@
 // ALTUS Monitor · Service Worker (PWA + iOS/iPadOS Web Push)
-const CACHE = 'altus-monitor-v5';
-const SHELL = ['/', '/styles.css?v=4', '/app.js?v=5', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE = 'altus-monitor-v6';
+const SHELL = ['/', '/styles.css?v=6', '/app.js?v=6', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

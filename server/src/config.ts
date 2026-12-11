@@ -37,6 +37,11 @@ export const config = {
   supabase: { token: e('SUPABASE_ACCESS_TOKEN') },
   neon: { apiKey: e('NEON_API_KEY'), orgId: e('NEON_ORG_ID') },
   render: { apiKey: e('RENDER_API_KEY') },
+  github: {
+    token: e('GITHUB_TOKEN'),
+    orgs: e('GITHUB_ORGS').split(',').map((s) => s.trim()).filter(Boolean),
+    webhookSecret: e('GITHUB_WEBHOOK_SECRET'),
+  },
 
   // Chequeos HTTP propios: "Nombre|https://url,Otro|https://otra"
   httpChecks: e('HTTP_CHECKS')

@@ -11,7 +11,7 @@
   <title>ALTUS · Sistema de Monitoreo</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
 </head>
 <body>
@@ -173,6 +173,11 @@
             <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18Z"/></svg>
             <span class="nav-label">Dominios</span>
             <span id="domBadge" class="nav-badge hidden"></span>
+          </button>
+          <button data-tab="github" id="navGithub" class="nav-item">
+            <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></svg>
+            <span class="nav-label">GitHub · Cambios</span>
+            <span id="ghBadge" class="nav-badge info hidden"></span>
           </button>
         </div>
 
@@ -484,6 +489,44 @@
         </div>
       </section>
 
+      <!-- ===== GITHUB / CAMBIOS ===== -->
+      <section id="tab-github" class="tab hidden">
+        <div class="kpis" id="githubKpis"></div>
+
+        <div id="githubSetupBanner" class="info-banner hidden">
+          <strong>Conecta GitHub para recibir avisos cada vez que se suban cambios:</strong> Puedes configurar el <b>Webhook en tiempo real</b> (aviso inmediato al hacer <code>git push</code>) y/o agregar un <b>Personal Access Token</b> para listar todos tus repositorios automáticamente.
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="chips" id="githubFilter"></div>
+          </div>
+          <div class="toolbar-group">
+            <select id="githubRepoFilter" aria-label="Filtrar por repositorio">
+              <option value="all">Todos los repositorios</option>
+            </select>
+            <input id="githubSearch" type="search" placeholder="Buscar repo, autor, rama o commit…" />
+            <button id="ghMarkAllReadBtn" class="small ghost hidden">✓ Marcar todos como leídos</button>
+            <button id="ghSyncBtn" class="small btn-primary">↻ Sincronizar</button>
+            <button id="ghConfigBtn" class="small ghost hidden">⚙ Configurar</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="githubFeedTitle">Actividad y cambios recientes</h2>
+          </div>
+          <div id="githubFeed" class="gh-feed"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Repositorios monitoreados <small id="githubReposMeta">—</small></h2>
+          </div>
+          <div class="grid" id="githubReposGrid"></div>
+        </div>
+      </section>
+
       <!-- ===== USUARIOS Y PERMISOS (ADMIN) ===== -->
       <section id="tab-users" class="tab hidden">
         <div class="kpis" id="userKpis"></div>
@@ -504,6 +547,7 @@
                   <th title="Permite crear, editar y marcar pagos manuales">Gestionar pagos</th>
                   <th title="Permite ver la pestaña de monitoreo de dominios">Dominios</th>
                   <th title="Permite ver los servicios e infraestructura">Servicios</th>
+                  <th title="Permite ver los repositorios y cambios de GitHub">GitHub</th>
                   <th title="Permite forzar actualización manual">Actualizar</th>
                   <th>Activo</th>
                   <th></th>
@@ -549,6 +593,10 @@
                 <span><strong>Ver servicios</strong><small>Ver proyectos, VPS y bases de datos</small></span>
               </label>
               <label class="perm-box">
+                <input type="checkbox" name="view_github" checked />
+                <span><strong>Ver GitHub y cambios</strong><small>Ver repositorios, commits y pushes recientes</small></span>
+              </label>
+              <label class="perm-box">
                 <input type="checkbox" name="trigger_refresh" />
                 <span><strong>Actualizar monitoreo</strong><small>Botones de verificación y actualización inmediata</small></span>
               </label>
@@ -573,6 +621,6 @@
   </aside>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/app.js?v=5" type="module"></script>
+  <script src="/app.js?v=6" type="module"></script>
 </body>
 </html>

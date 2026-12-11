@@ -10,6 +10,7 @@ export interface UserPermissions {
   manage_payments: boolean;      // Crear/editar/marcar pagados pagos manuales
   view_domains: boolean;         // Ver monitoreo en línea de dominios
   view_services: boolean;        // Ver servicios e infraestructura
+  view_github: boolean;          // Ver repositorios y actividad de GitHub
   trigger_refresh: boolean;      // Forzar actualización de proveedores/dominios
 }
 
@@ -42,6 +43,7 @@ export const ADMIN_PERMISSIONS: UserPermissions = {
   manage_payments: true,
   view_domains: true,
   view_services: true,
+  view_github: true,
   trigger_refresh: true,
 };
 
@@ -51,6 +53,7 @@ export const DEFAULT_MEMBER_PERMISSIONS: UserPermissions = {
   manage_payments: false,
   view_domains: true,
   view_services: true,
+  view_github: true,
   trigger_refresh: false,
 };
 
@@ -67,6 +70,7 @@ export function normalizePermissions(raw?: Partial<UserPermissions> | null, role
     manage_payments: !!raw.manage_payments,
     view_domains: raw.view_domains !== undefined ? !!raw.view_domains : base.view_domains,
     view_services: raw.view_services !== undefined ? !!raw.view_services : base.view_services,
+    view_github: raw.view_github !== undefined ? !!raw.view_github : base.view_github,
     trigger_refresh: !!raw.trigger_refresh,
   };
 }

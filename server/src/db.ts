@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from './config.js';
@@ -64,6 +65,26 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT NOT NULL,
   last_used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS github_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_uid TEXT UNIQUE NOT NULL,
+  repo TEXT NOT NULL,
+  branch TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL DEFAULT 'push',
+  actor TEXT NOT NULL DEFAULT '',
+  actor_avatar TEXT,
+  commit_sha TEXT,
+  commit_count INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL,
+  commits_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT,
+  source TEXT NOT NULL DEFAULT 'api',
+  status TEXT NOT NULL DEFAULT 'ok',
+  created_at TEXT NOT NULL,
+  read_at TEXT,
+  read_by TEXT
+);
+CREATE INDEX IF NOT EXISTS github_events_repo_idx ON github_events(repo, created_at DESC);
 `);
 
 // Migración segura para columnas nuevas en manual_payments e incidents
@@ -311,5 +332,166 @@ export function pruneDomainChecks(activeHosts: string[]) {
   const del = db.prepare('DELETE FROM domain_checks WHERE host=?');
   for (const { host } of existing) {
     if (!keep.has(host)) del.run(host);
+  }
+}
+
+// ---------- GitHub (eventos, cambios y configuración) ----------
+export interface GithubCommitItem {
+  sha: string;
+  message: string;
+  author?: string;
+  url?: string;
+  timestamp?: string;
+}
+
+export interface GithubEventItem {
+  id: number;
+  eventUid: string;
+  repo: string;
+  branch: string;
+  eventType: 'push' | 'workflow' | 'pull_request' | string;
+  actor: string;
+  actorAvatar?: string | null;
+  commitSha?: string | null;
+  commitCount: number;
+  title: string;
+  commits: GithubCommitItem[];
+  url?: string | null;
+  source: 'webhook' | 'api' | string;
+  status: 'ok' | 'warning' | 'critical' | string;
+  createdAt: string;
+  readAt: string | null;
+  readBy: string | null;
+}
+
+function rowToGithubEvent(r: any): GithubEventItem {
+  let commits: GithubCommitItem[] = [];
+  try { commits = JSON.parse(r.commits_json || '[]'); } catch { /* noop */ }
+  return {
+    id: r.id,
+    eventUid: r.event_uid,
+    repo: r.repo,
+    branch: r.branch,
+    eventType: r.event_type,
+    actor: r.actor,
+    actorAvatar: r.actor_avatar ?? null,
+    commitSha: r.commit_sha ?? null,
+    commitCount: Number(r.commit_count ?? 1),
+    title: r.title,
+    commits,
+    url: r.url ?? null,
+    source: r.source,
+    status: r.status,
+    createdAt: r.created_at,
+    readAt: r.read_at ?? null,
+    readBy: r.read_by ?? null,
+  };
+}
+
+export function hasGithubEvent(eventUid: string): boolean {
+  const row = db.prepare('SELECT 1 as ok FROM github_events WHERE event_uid=?').get(eventUid);
+  return !!row;
+}
+
+export function insertGithubEvent(input: {
+  eventUid: string;
+  repo: string;
+  branch?: string;
+  eventType?: string;
+  actor?: string;
+  actorAvatar?: string;
+  commitSha?: string;
+  commitCount?: number;
+  title: string;
+  commits?: GithubCommitItem[];
+  url?: string;
+  source: 'webhook' | 'api';
+  status?: 'ok' | 'warning' | 'critical';
+  createdAt?: string;
+  markReadBy?: string;
+}): { inserted: boolean; item?: GithubEventItem } {
+  if (hasGithubEvent(input.eventUid)) return { inserted: false };
+  const now = input.createdAt || new Date().toISOString();
+  const readAt = input.markReadBy ? now : null;
+  const readBy = input.markReadBy ?? null;
+  const res = db.prepare(`
+    INSERT OR IGNORE INTO github_events(
+      event_uid,repo,branch,event_type,actor,actor_avatar,commit_sha,commit_count,
+      title,commits_json,url,source,status,created_at,read_at,read_by
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).run(
+    input.eventUid,
+    input.repo,
+    input.branch ?? '',
+    input.eventType ?? 'push',
+    input.actor ?? 'GitHub',
+    input.actorAvatar ?? null,
+    input.commitSha ?? null,
+    input.commitCount ?? Math.max(1, input.commits?.length ?? 1),
+    input.title,
+    JSON.stringify(input.commits ?? []),
+    input.url ?? null,
+    input.source,
+    input.status ?? 'ok',
+    now,
+    readAt,
+    readBy,
+  );
+  if (!res.changes) return { inserted: false };
+  const row = db.prepare('SELECT * FROM github_events WHERE id=?').get(Number(res.lastInsertRowid));
+  return { inserted: true, item: row ? rowToGithubEvent(row) : undefined };
+}
+
+export function listGithubEvents(limit = 200): GithubEventItem[] {
+  const rows = db.prepare('SELECT * FROM github_events ORDER BY created_at DESC, id DESC LIMIT ?').all(limit) as any[];
+  return rows.map(rowToGithubEvent);
+}
+
+export function countUnreadGithubEvents(): number {
+  const row = db.prepare('SELECT COUNT(*) as c FROM github_events WHERE read_at IS NULL').get() as { c: number };
+  return Number(row?.c ?? 0);
+}
+
+export function markGithubEventRead(id: number, read: boolean, actorName?: string) {
+  if (read) {
+    db.prepare('UPDATE github_events SET read_at=?, read_by=? WHERE id=?').run(new Date().toISOString(), actorName ?? '', id);
+  } else {
+    db.prepare('UPDATE github_events SET read_at=NULL, read_by=NULL WHERE id=?').run(id);
+  }
+}
+
+export function markAllGithubEventsRead(actorName?: string) {
+  const res = db.prepare('UPDATE github_events SET read_at=?, read_by=? WHERE read_at IS NULL')
+    .run(new Date().toISOString(), actorName ?? '');
+  return Number(res.changes ?? 0);
+}
+
+export function pruneGithubEvents(keep = 500) {
+  db.prepare(`DELETE FROM github_events WHERE id NOT IN (SELECT id FROM github_events ORDER BY created_at DESC, id DESC LIMIT ?)`).run(keep);
+}
+
+export function getGithubSettings() {
+  const token = config.github.token || kvGet('github_token') || '';
+  const orgsRaw = config.github.orgs.length ? config.github.orgs.join(',') : (kvGet('github_orgs') || '');
+  const orgs = orgsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+  let webhookSecret = config.github.webhookSecret || kvGet('github_webhook_secret') || '';
+  if (!webhookSecret) {
+    webhookSecret = `altgh_${randomBytes(20).toString('hex')}`;
+    kvSet('github_webhook_secret', webhookSecret);
+  }
+  return {
+    token,
+    orgs,
+    webhookSecret,
+    tokenFromEnv: !!config.github.token,
+    secretFromEnv: !!config.github.webhookSecret,
+  };
+}
+
+export function saveGithubSettings(input: { token?: string; orgs?: string; webhookSecret?: string }) {
+  if (input.token !== undefined) kvSet('github_token', input.token.trim());
+  if (input.orgs !== undefined) kvSet('github_orgs', input.orgs.trim());
+  if (input.webhookSecret !== undefined && input.webhookSecret.trim()) {
+    kvSet('github_webhook_secret', input.webhookSecret.trim());
   }
 }

@@ -4,13 +4,13 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const PROVIDERS = {
-  hostinger: 'Hostinger', vercel: 'Vercel', supabase: 'Supabase', neon: 'Neon', render: 'Render', http: 'Chequeos HTTP', otro: 'Otro',
+  hostinger: 'Hostinger', vercel: 'Vercel', supabase: 'Supabase', neon: 'Neon', render: 'Render', github: 'GitHub', http: 'Chequeos HTTP', otro: 'Otro',
 };
 const STATUS = { ok: 'OK', warning: 'Atención', critical: 'Crítico', unknown: 'Sin datos' };
 const BILLING = { paid: 'Al día', due_soon: 'Próximo', overdue: 'Vencido', free: 'Gratis', unknown: 'Sin dato' };
 const KIND = {
   account: 'Cuenta', subscription: 'Suscripción', payment_method: 'Método de pago', vps: 'VPS', website: 'Sitio',
-  domain: 'Dominio', project: 'Proyecto', service: 'Servicio', database: 'Base de datos', endpoint: 'Endpoint',
+  domain: 'Dominio', project: 'Proyecto', service: 'Servicio', database: 'Base de datos', repo: 'Repositorio', endpoint: 'Endpoint',
 };
 const PAY_TYPE = {
   domain: 'Dominio',
@@ -50,6 +50,10 @@ const state = {
   incidents: [],
   incFilter: 'pending',
   incQ: '',
+  githubData: null,
+  ghFilter: 'pending',
+  ghRepo: 'all',
+  ghQ: '',
   users: [],
 };
 
@@ -81,6 +85,7 @@ const can = (perm) => isAdmin() || !!state.user?.permissions?.[perm];
 const canSeeDomainPayments = () => can('view_all_payments') || can('view_domain_payments');
 const canSeeDomains = () => can('view_domains') || can('view_domain_payments');
 const canSeeServices = () => can('view_services');
+const canSeeGithub = () => can('view_github');
 const canManagePayments = () => can('manage_payments');
 const canRefresh = () => can('trigger_refresh');
 
@@ -190,17 +195,21 @@ function applyUserUI() {
 
   $('#navServices').classList.toggle('hidden', !canSeeServices());
   $('#navDomains').classList.toggle('hidden', !canSeeDomains());
+  $('#navGithub')?.classList.toggle('hidden', !canSeeGithub());
   $('#navPayments').classList.toggle('hidden', !canSeeDomainPayments());
   $('#navUsers').classList.toggle('hidden', !isAdmin());
   $('#navAdminGroup')?.classList.toggle('hidden', !isAdmin());
   $('#refreshBtn').classList.toggle('hidden', !canRefresh());
   $('#checkDomainsBtn').classList.toggle('hidden', !canRefresh());
+  $('#ghSyncBtn')?.classList.toggle('hidden', !canRefresh());
+  $('#ghConfigBtn')?.classList.toggle('hidden', !isAdmin());
   $('#manualPaymentPanel').classList.toggle('hidden', !canManagePayments());
 
   // Si la pestaña actual ya no está permitida, volver a Resumen
   if (
     (state.tab === 'services' && !canSeeServices()) ||
     (state.tab === 'domains' && !canSeeDomains()) ||
+    (state.tab === 'github' && !canSeeGithub()) ||
     (state.tab === 'payments' && !canSeeDomainPayments()) ||
     (state.tab === 'users' && !isAdmin())
   ) {
@@ -232,6 +241,12 @@ function renderSummary() {
     const issues = dSum?.downPending ?? dSum?.down ?? 0;
     domBadge.textContent = issues;
     domBadge.classList.toggle('hidden', !issues);
+  }
+  const ghBadge = $('#ghBadge');
+  if (ghBadge) {
+    const ghUnread = s.github?.unreadEvents || 0;
+    ghBadge.textContent = ghUnread;
+    ghBadge.classList.toggle('hidden', !ghUnread);
   }
   const bar = $('#domainSummaryBar');
   if (bar && dSum && (dSum.total > 0 || dSum.running)) {
@@ -1115,6 +1130,7 @@ function renderUsers() {
       <td>${permSwitch(u.id, 'manage_payments', p.manage_payments, isAdm)}</td>
       <td>${permSwitch(u.id, 'view_domains', p.view_domains, isAdm)}</td>
       <td>${permSwitch(u.id, 'view_services', p.view_services, isAdm)}</td>
+      <td>${permSwitch(u.id, 'view_github', p.view_github, isAdm)}</td>
       <td>${permSwitch(u.id, 'trigger_refresh', p.trigger_refresh, isAdm)}</td>
       <td>${permSwitch(u.id, '__active', u.active, isSelf)}</td>
       <td class="num">
@@ -1236,10 +1252,244 @@ const PAGE_TITLES = {
   summary: 'Resumen general',
   services: 'Servicios e infraestructura',
   domains: 'Monitoreo de dominios',
+  github: 'GitHub · Cambios en proyectos',
   payments: 'Calendario de pagos',
   incidents: 'Incidentes y alertas',
   users: 'Usuarios y permisos',
 };
+
+// ---------- GitHub (Cambios, Repositorios y Webhook) ----------
+async function loadGithub() {
+  if (!canSeeGithub()) return;
+  state.githubData = await api('/api/github');
+  renderGithub();
+}
+
+function renderGithub() {
+  if (!canSeeGithub()) return;
+  const data = state.githubData;
+  if (!data) { loadGithub(); return; }
+  const { configured, repos, events, summary: s, config: ghCfg } = data;
+
+  const ghBadge = $('#ghBadge');
+  if (ghBadge) {
+    const unreadCount = s?.unreadEvents || 0;
+    ghBadge.textContent = unreadCount;
+    ghBadge.classList.toggle('hidden', !unreadCount);
+  }
+
+  $('#githubSetupBanner')?.classList.toggle('hidden', configured || events.length > 0);
+  const unreadEvents = events.filter((e) => !e.readAt);
+  const readEvents = events.filter((e) => !!e.readAt);
+  const actionErrors = events.filter((e) => e.eventType === 'workflow' && e.status !== 'ok');
+
+  $('#githubKpis').innerHTML = `
+    <div class="kpi"><div class="l"><span class="dot ok"></span>Repositorios</div><div class="v">${s.totalRepos}</div></div>
+    <div class="kpi clickable ${state.ghFilter === 'pending' ? 'active' : ''}" data-ghk="pending">
+      <div class="l"><span class="dot ${unreadEvents.length ? 'warning' : 'ok'}"></span>Cambios pendientes</div>
+      <div class="v">${unreadEvents.length}</div>
+    </div>
+    <div class="kpi"><div class="l"><span class="dot"></span>Cambios últimas 24 h</div><div class="v">${s.todayEvents}</div></div>
+    <div class="kpi"><div class="l"><span class="dot"></span>Última actividad</div>
+      <div class="v" style="font-size:18px;line-height:1.35">${s.lastEventAt ? ago(s.lastEventAt) : '—'}</div>
+      <small class="muted">${s.lastEventRepo ? esc(s.lastEventRepo) : 'Sin actividad aún'}</small>
+    </div>`;
+  $$('#githubKpis .kpi[data-ghk]').forEach((el) => el.onclick = () => {
+    state.ghFilter = el.dataset.ghk;
+    renderGithub();
+  });
+
+  const filterChips = [
+    { k: 'pending', l: `Pendientes (${unreadEvents.length})` },
+    { k: 'read', l: `Leídos (${readEvents.length})` },
+    { k: 'all', l: `Todos (${events.length})` },
+    ...(actionErrors.length ? [{ k: 'actions', l: `Errores Actions (${actionErrors.length})` }] : []),
+  ];
+  $('#githubFilter').innerHTML = filterChips.map((c) =>
+    `<button class="chip ${state.ghFilter === c.k ? 'active' : ''}" data-ghf="${c.k}">${c.l}</button>`).join('');
+  $$('#githubFilter .chip').forEach((b) => b.onclick = () => { state.ghFilter = b.dataset.ghf; renderGithub(); });
+
+  const repoNames = [...new Set([...repos.map((r) => r.name), ...events.map((e) => e.repo)])].sort();
+  const repoSel = $('#githubRepoFilter');
+  if (repoSel) {
+    repoSel.innerHTML = `<option value="all">Todos los repositorios (${repoNames.length})</option>` +
+      repoNames.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    repoSel.value = repoNames.includes(state.ghRepo) ? state.ghRepo : 'all';
+  }
+
+  $('#ghMarkAllReadBtn')?.classList.toggle('hidden', !unreadEvents.length);
+  $('#ghSyncBtn')?.classList.toggle('hidden', !canRefresh() || !configured);
+
+  const q = state.ghQ.toLowerCase();
+  const baseList = state.ghFilter === 'pending' ? unreadEvents
+    : state.ghFilter === 'read' ? readEvents
+    : state.ghFilter === 'actions' ? actionErrors
+    : events;
+  const filteredEvents = baseList.filter((e) => {
+    if (state.ghRepo !== 'all' && e.repo !== state.ghRepo) return false;
+    if (q) {
+      const hay = `${e.repo} ${e.branch} ${e.actor} ${e.title} ${(e.commits || []).map((c) => c.message).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const typeLabel = { push: 'Push', workflow: 'Actions', pull_request: 'Pull Request' };
+  $('#githubFeedTitle').textContent = `Actividad y cambios (${filteredEvents.length})`;
+  $('#githubFeed').innerHTML = filteredEvents.length ? filteredEvents.map((e) => {
+    const isRead = !!e.readAt;
+    const commitsHtml = (e.commits || []).slice(0, 4).map((c) => `
+      <div class="gh-commit">
+        <code>${esc(c.sha)}</code>
+        <span>${esc(c.message)}</span>
+      </div>`).join('');
+    const readBtn = isRead
+      ? `<button class="small ghost" data-gh-unread="${e.id}" title="Volver a pendientes">↩ Pendiente</button>`
+      : `<button class="small ghost" data-gh-read="${e.id}" title="Marcar como leído">✓ Leído</button>`;
+    return `<article class="gh-event ${esc(e.status)} ${isRead ? 'is-read' : ''}">
+      <div class="gh-event-head">
+        <div class="gh-event-left">
+          <span class="dot ${isRead ? 'unknown' : e.status}"></span>
+          <strong>${esc(e.repo)}</strong>
+          ${e.branch ? `<span class="gh-branch">${esc(e.branch)}</span>` : ''}
+          ${pill(e.status === 'ok' ? 'paid' : e.status, typeLabel[e.eventType] || e.eventType)}
+          <small class="muted">${e.source === 'webhook' ? '⚡ Tiempo real' : '↻ API'}</small>
+        </div>
+        <div class="gh-event-right">
+          <small class="muted">${ago(e.createdAt)}</small>
+          ${readBtn}
+          ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener"><button type="button" class="small ghost">Ver ↗</button></a>` : ''}
+        </div>
+      </div>
+      <div><strong>${esc(e.title)}</strong></div>
+      ${commitsHtml ? `<div class="gh-commits">${commitsHtml}</div>` : ''}
+      <div class="gh-meta">
+        <span>👤 ${esc(e.actor)}</span>
+        <span>${e.commitCount} commit(s)</span>
+        ${e.commitSha ? `<span><code>${esc(e.commitSha)}</code></span>` : ''}
+        ${isRead && e.readBy ? `<span>Leído por ${esc(e.readBy)}</span>` : ''}
+      </div>
+    </article>`;
+  }).join('') : `<div class="empty">${
+    !configured && !events.length
+      ? 'Aún no hay repositorios ni webhooks recibidos. Presiona "⚙ Configurar" para conectar GitHub.'
+      : state.ghFilter === 'pending'
+        ? 'No hay cambios pendientes sin leer ✨'
+        : 'Sin actividad para este filtro'
+  }</div>`;
+
+  $$('#githubFeed [data-gh-read]').forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    await api(`/api/github/events/${b.dataset.ghRead}/read`, { method: 'POST', body: { read: true } });
+    await loadGithub();
+    toast('Cambio marcado como leído');
+  });
+  $$('#githubFeed [data-gh-unread]').forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    await api(`/api/github/events/${b.dataset.ghUnread}/read`, { method: 'POST', body: { read: false } });
+    await loadGithub();
+    toast('Cambio movido a pendientes');
+  });
+
+  // Repositorios monitoreados
+  const filteredRepos = repos.filter((r) => {
+    if (state.ghRepo !== 'all' && r.name !== state.ghRepo) return false;
+    if (q) {
+      const hay = `${r.name} ${r.details?.lastCommitMsg || ''} ${r.details?.lastCommitAuthor || ''} ${r.details?.language || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  $('#githubReposMeta').textContent = `(${filteredRepos.length} de ${repos.length})`;
+  $('#githubReposGrid').innerHTML = filteredRepos.length ? filteredRepos.map((r) => {
+    const d = r.details || {};
+    return `<article class="card ${r.status}" data-gh-res="${esc(r.id)}">
+      <div class="card-head">
+        <div>
+          <div class="t">${esc(r.name)}</div>
+          <small>${esc(r.plan || '')}${d.language ? ` · ${esc(d.language)}` : ''}${d.branch ? ` · ${esc(d.branch)}` : ''}</small>
+        </div>
+        ${pill(r.status, r.statusText)}
+      </div>
+      ${r.reasons.length ? `<ul class="reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${d.lastCommitMsg ? `<div class="muted" style="font-size:12.5px">${esc(d.lastCommitMsg)}</div>` : ''}
+      <div class="stats">
+        ${d.lastCommitAuthor ? `<span>Autor: <b>${esc(d.lastCommitAuthor)}</b></span>` : ''}
+        ${d.pushedAt ? `<span>Push: <b>${ago(d.pushedAt)}</b></span>` : ''}
+      </div>
+    </article>`;
+  }).join('') : `<div class="empty">${configured ? 'Sin repositorios para este filtro' : 'Configura un GITHUB_TOKEN o envía un webhook para listar repositorios.'}</div>`;
+  $$('#githubReposGrid [data-gh-res]').forEach((el) => el.onclick = () => openResource(el.dataset.ghRes));
+  void ghCfg;
+}
+
+async function openGithubConfig() {
+  if (!isAdmin()) return;
+  const data = state.githubData || await api('/api/github');
+  const cfg = data.config;
+  if (!cfg) { toast('Solo administradores'); return; }
+
+  $('#drawerBody').innerHTML = `
+    <div>
+      <small>GitHub · Webhook en tiempo real + API</small>
+      <h3>Configurar monitoreo de GitHub</h3>
+    </div>
+    <div class="panel">
+      <h2>1. Webhook en tiempo real (aviso al instante)</h2>
+      <p class="muted" style="margin:0 0 10px">En tu organización de GitHub (<code>Settings → Webhooks → Add webhook</code>) o en un repositorio específico, pega estos datos:</p>
+      <dl class="kv" style="margin-bottom:10px">
+        <dt>Payload URL</dt><dd><code style="overflow-wrap:anywhere">${esc(cfg.webhookUrl)}</code></dd>
+        <dt>Content type</dt><dd><code>application/json</code></dd>
+        <dt>Secret</dt><dd><code style="overflow-wrap:anywhere">${esc(cfg.webhookSecret)}</code></dd>
+        <dt>Eventos</dt><dd><code>Push</code> (o <em>Send me everything</em> / <em>Workflow runs</em> + <em>Pull requests</em>)</dd>
+      </dl>
+      <div class="toolbar-group">
+        <button id="copyGhWhUrlBtn" class="small ghost">📋 Copiar URL</button>
+        <button id="copyGhWhSecBtn" class="small ghost">📋 Copiar Secret</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>2. Token API de GitHub (listar todos los repositorios)</h2>
+      <p class="muted" style="margin:0 0 10px">Genera un token en <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">github.com/settings/tokens ↗</a> con permiso <code>repo</code> (para ver repos privados y commits):</p>
+      <form id="ghCfgForm" class="form">
+        <label class="wide">Personal Access Token (<code>GITHUB_TOKEN</code>)
+          <input name="token" type="password" placeholder="${cfg.tokenSet ? '•••••••• (guardado — deja vacío para conservar)' : 'ghp_... o github_pat_...'}" ${cfg.tokenFromEnv ? 'disabled' : ''} />
+        </label>
+        <label class="wide">Organizaciones adicionales (opcional, separadas por coma)
+          <input name="orgs" value="${esc(cfg.orgs || '')}" placeholder="ej. altusmarketingdigital-mx" />
+        </label>
+        <div class="wide form-actions">
+          <button type="submit" class="btn-primary">Guardar y sincronizar</button>
+        </div>
+      </form>
+    </div>`;
+
+  $('#copyGhWhUrlBtn').onclick = async () => {
+    await navigator.clipboard.writeText(cfg.webhookUrl);
+    toast('Payload URL copiada ✓');
+  };
+  $('#copyGhWhSecBtn').onclick = async () => {
+    await navigator.clipboard.writeText(cfg.webhookSecret);
+    toast('Webhook Secret copiado ✓');
+  };
+  $('#ghCfgForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const tokVal = f.elements.token.value.trim();
+    const orgsVal = f.elements.orgs.value.trim();
+    await api('/api/github/config', {
+      method: 'POST',
+      body: {
+        token: tokVal ? tokVal : '__KEEP__',
+        orgs: orgsVal,
+      },
+    });
+    toast('Configuración guardada · sincronizando GitHub…');
+    $('#drawer').classList.add('hidden');
+    setTimeout(() => { loadGithub(); load(); }, 2500);
+  };
+  $('#drawer').classList.remove('hidden');
+}
 
 // ---------- Navegación y carga ----------
 function switchTab(tab) {
@@ -1257,6 +1507,33 @@ $('#search').oninput = (e) => { state.q = e.target.value; renderServices(); };
 $('#serviceStatusFilter').onchange = (e) => { state.svcStatus = e.target.value; renderServices(); };
 $('#domainTypeFilter').onchange = (e) => { state.domType = e.target.value; renderDomains(); };
 $('#domainSearch').oninput = (e) => { state.domQ = e.target.value; renderDomains(); };
+$('#githubRepoFilter').onchange = (e) => { state.ghRepo = e.target.value; renderGithub(); };
+$('#githubSearch').oninput = (e) => { state.ghQ = e.target.value; renderGithub(); };
+$('#ghMarkAllReadBtn').onclick = async () => {
+  try {
+    const res = await api('/api/github/events/read-all', { method: 'POST' });
+    await loadGithub();
+    toast(`${res.updated ?? 0} cambio(s) marcados como leídos`);
+  } catch (err) {
+    toast(err.message || 'No se pudieron marcar como leídos');
+  }
+};
+$('#ghSyncBtn').onclick = async () => {
+  const btn = $('#ghSyncBtn');
+  btn.disabled = true;
+  btn.textContent = '⏳ Sincronizando…';
+  try {
+    await api('/api/github/sync', { method: 'POST' });
+    await Promise.all([loadGithub(), load()]);
+    toast('Repositorios de GitHub actualizados ✓');
+  } catch (err) {
+    toast(err.message || 'No se pudo sincronizar GitHub');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Sincronizar';
+  }
+};
+$('#ghConfigBtn').onclick = () => openGithubConfig();
 $('#ackAllDownBtn').onclick = async () => {
   try {
     const res = await api('/api/domains/ack-down', { method: 'POST' });
@@ -1333,11 +1610,12 @@ async function load() {
     api('/api/summary'),
     api('/api/resources'),
     canSeeDomains() ? api('/api/domains') : Promise.resolve(null),
+    canSeeGithub() ? api('/api/github') : Promise.resolve(null),
     canSeeDomainPayments() ? api('/api/payments') : Promise.resolve(null),
     api('/api/incidents'),
     isAdmin() ? api('/api/users') : Promise.resolve([]),
   ];
-  [state.summary, state.resources, state.domains, state.paymentsData, state.incidents, state.users] = await Promise.all(reqs);
+  [state.summary, state.resources, state.domains, state.githubData, state.paymentsData, state.incidents, state.users] = await Promise.all(reqs);
   render();
 }
 
@@ -1345,6 +1623,7 @@ function render() {
   renderSummary();
   if (state.tab === 'services' && canSeeServices()) renderServices();
   if (state.tab === 'domains' && canSeeDomains()) renderDomains();
+  if (state.tab === 'github' && canSeeGithub()) renderGithub();
   if (state.tab === 'payments' && canSeeDomainPayments()) renderPayments();
   if (state.tab === 'incidents') renderIncidents();
   if (state.tab === 'users' && isAdmin()) renderUsers();
@@ -1433,6 +1712,7 @@ $('#createUserForm').onsubmit = async (e) => {
       manage_payments: f.elements.manage_payments.checked,
       view_domains: f.elements.view_domains.checked,
       view_services: f.elements.view_services.checked,
+      view_github: f.elements.view_github.checked,
       trigger_refresh: f.elements.trigger_refresh.checked,
     },
   };

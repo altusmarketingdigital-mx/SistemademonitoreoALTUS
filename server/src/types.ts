@@ -1,6 +1,6 @@
 // Modelo normalizado: todos los proveedores se convierten a esta forma.
 
-export type ProviderId = 'hostinger' | 'vercel' | 'supabase' | 'neon' | 'render' | 'http';
+export type ProviderId = 'hostinger' | 'vercel' | 'supabase' | 'neon' | 'render' | 'github' | 'http';
 
 export type Status = 'ok' | 'warning' | 'critical' | 'unknown';
 
@@ -14,6 +14,7 @@ export type ResourceKind =
   | 'project'
   | 'service'
   | 'database'
+  | 'repo'         // repositorio de GitHub
   | 'endpoint';    // chequeo HTTP propio
 
 /** Un valor medible. Si trae `limit`, se calcula el % de uso. */

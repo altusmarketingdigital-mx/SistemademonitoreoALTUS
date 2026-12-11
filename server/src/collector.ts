@@ -12,6 +12,7 @@ import { vercel } from './providers/vercel.js';
 import { supabase } from './providers/supabase.js';
 import { neon } from './providers/neon.js';
 import { render } from './providers/render.js';
+import { github } from './providers/github.js';
 import { httpChecks } from './providers/http.js';
 import { demo } from './providers/demo.js';
 import { checkAllDomains, isDomainCheckRunning } from './domainMonitor.js';
@@ -19,7 +20,7 @@ import type { Provider, Resource } from './types.js';
 
 export const providers: Provider[] = config.demo
   ? [demo]
-  : [hostinger, vercel, supabase, neon, render, httpChecks];
+  : [hostinger, vercel, supabase, neon, render, github, httpChecks];
 
 const running = new Set<string>();
 export const isRefreshing = () => running.size > 0 || isDomainCheckRunning();

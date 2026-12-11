@@ -1,21 +1,24 @@
 import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import fstatic from '@fastify/static';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { config } from './config.js';
 import {
-  ackAllDownDomains, addDevice, countPendingIncidents, deleteManual, getDomainCheck, getResource, history,
-  listIncidents, listManual, listPushSubscriptions, listResources, listRuns, markAllIncidentsRead, markIncidentRead,
-  markManualPaid, removeDevice, removePushSubscription, saveManual, savePushSubscription, setDomainAck,
-  type ManualPayment,
+  ackAllDownDomains, addDevice, countPendingIncidents, countUnreadGithubEvents, deleteManual, getDomainCheck,
+  getGithubSettings, getResource, history, listGithubEvents, listIncidents, listManual, listPushSubscriptions,
+  listResources, listRuns, markAllGithubEventsRead, markAllIncidentsRead, markGithubEventRead, markIncidentRead,
+  markManualPaid, removeDevice, removePushSubscription, saveGithubSettings, saveManual, savePushSubscription,
+  setDomainAck, type ManualPayment,
 } from './db.js';
 import {
   authenticateUser, countUsers, createSession, createUser, deleteUser, getWidgetToken, listUsers,
   resolveAuth, revokeSession, rotateWidgetToken, updateUser, verifyWidgetToken,
   type PublicUser, type UserPermissions, type UserRole,
 } from './auth.js';
-import { isRefreshing, providers, runAll } from './collector.js';
+import { isRefreshing, providers, runAll, runProvider } from './collector.js';
+import { github, handleGithubWebhook } from './providers/github.js';
 import { checkAllDomains, checkSingleDomain, getDomainsOverview } from './domainMonitor.js';
 import { allPayments, monthlyEstimate, type PaymentItem } from './payments.js';
 import { worst } from './lib/evaluate.js';
@@ -31,6 +34,7 @@ const canViewDomainPayments = (u: PublicUser) => isAdmin(u) || u.permissions.vie
 const canManagePayments = (u: PublicUser) => isAdmin(u) || u.permissions.manage_payments;
 const canViewDomains = (u: PublicUser) => isAdmin(u) || u.permissions.view_domains || u.permissions.view_domain_payments;
 const canViewServices = (u: PublicUser) => isAdmin(u) || u.permissions.view_services;
+const canViewGithub = (u: PublicUser) => isAdmin(u) || u.permissions.view_github;
 const canRefresh = (u: PublicUser) => isAdmin(u) || u.permissions.trigger_refresh;
 
 function filterPayments(u: PublicUser, items: PaymentItem[]): PaymentItem[] {
@@ -43,9 +47,11 @@ function filterResources(u: PublicUser, list: Resource[]): Resource[] {
   const allPay = canViewAllPayments(u);
   const domPay = canViewDomainPayments(u);
   const services = canViewServices(u);
+  const gh = canViewGithub(u);
   const out: Resource[] = [];
   for (const r of list) {
-    if (!services && r.kind !== 'domain') continue;
+    if (r.provider === 'github' && !gh) continue;
+    if (r.provider !== 'github' && !services && r.kind !== 'domain') continue;
     if (!allPay && (r.kind === 'payment_method' || r.kind === 'subscription')) continue;
     if (allPay || (domPay && r.kind === 'domain')) {
       out.push(r);
@@ -87,7 +93,7 @@ function attachDomainPayment(d: any, payMap: Map<string, PaymentItem> | null) {
   };
 }
 
-const PUBLIC_API_PREFIXES = ['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/widget'];
+const PUBLIC_API_PREFIXES = ['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/widget', '/api/webhooks/github'];
 
 export async function buildApi() {
   const app = Fastify({ logger: false });
@@ -191,6 +197,10 @@ export async function buildApi() {
         downAck: domOverview.summary.downAck,
       },
       pendingIncidents: pendingInc,
+      github: {
+        totalRepos: listResources('github').length,
+        unreadEvents: countUnreadGithubEvents(),
+      },
       byProvider,
       topAlerts,
       nextPayments,
@@ -321,6 +331,7 @@ export async function buildApi() {
       paymentsScope: canViewAllPayments(u) ? 'all' : canViewDomainPayments(u) ? 'domains' : 'none',
       openIncidents: countPendingIncidents(),
       domains: canViewDomains(u) ? getDomainsOverview().summary : null,
+      github: canViewGithub(u) ? { totalRepos: listResources('github').length, unreadEvents: countUnreadGithubEvents() } : null,
       refreshing: isRefreshing(),
       runs: listRuns(),
       providersConfigured: providers.filter((p) => p.enabled()).map((p) => p.id),
@@ -471,6 +482,121 @@ export async function buildApi() {
     if (!canRefresh(currentUser(req))) return reply.code(403).send({ error: 'No tienes permiso para actualizar proveedores' });
     runAll();
     return { ok: true, message: 'Actualización iniciada' };
+  });
+
+  // ---------- GitHub (cambios, repositorios y Webhook en tiempo real) ----------
+  await app.register(async (wh) => {
+    wh.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => {
+      done(null, body);
+    });
+    wh.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'buffer' }, (_req, body, done) => {
+      done(null, body);
+    });
+
+    wh.post('/api/webhooks/github', async (req, reply) => {
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}));
+      const { webhookSecret } = getGithubSettings();
+      const sigHeader = String(req.headers['x-hub-signature-256'] ?? '');
+      const expected = 'sha256=' + createHmac('sha256', webhookSecret).update(raw).digest('hex');
+      const a = Buffer.from(sigHeader);
+      const b = Buffer.from(expected);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        return reply.code(401).send({ error: 'Firma HMAC inválida' });
+      }
+
+      let payload: any = {};
+      const ct = String(req.headers['content-type'] ?? '');
+      try {
+        if (ct.includes('application/x-www-form-urlencoded')) {
+          const params = new URLSearchParams(raw.toString('utf8'));
+          payload = JSON.parse(params.get('payload') || '{}');
+        } else {
+          payload = JSON.parse(raw.toString('utf8') || '{}');
+        }
+      } catch {
+        return reply.code(400).send({ error: 'Payload inválido' });
+      }
+
+      const evType = String(req.headers['x-github-event'] ?? 'push');
+      const deliveryId = String(req.headers['x-github-delivery'] ?? '');
+      return handleGithubWebhook(evType, payload, deliveryId);
+    });
+  });
+
+  app.get('/api/github', async (req, reply) => {
+    const u = currentUser(req);
+    if (!canViewGithub(u)) return reply.code(403).send({ error: 'No tienes permiso para ver GitHub' });
+    const settings = getGithubSettings();
+    const repos = listResources('github');
+    const events = listGithubEvents(250);
+    const unreadEvents = countUnreadGithubEvents();
+    const dayAgo = Date.now() - 86_400_000;
+    const todayEvents = events.filter((e) => new Date(e.createdAt).getTime() >= dayAgo).length;
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'monitor.systemaltus.store');
+
+    return {
+      configured: !!settings.token,
+      repos,
+      events,
+      summary: {
+        totalRepos: repos.length,
+        unreadEvents,
+        todayEvents,
+        lastEventAt: events[0]?.createdAt ?? null,
+        lastEventRepo: events[0]?.repo ?? null,
+      },
+      config: isAdmin(u)
+        ? {
+            tokenSet: !!settings.token,
+            tokenFromEnv: settings.tokenFromEnv,
+            orgs: settings.orgs.join(', '),
+            webhookUrl: `${proto}://${host}/api/webhooks/github`,
+            webhookSecret: settings.webhookSecret,
+            secretFromEnv: settings.secretFromEnv,
+          }
+        : null,
+    };
+  });
+
+  app.post('/api/github/sync', async (req, reply) => {
+    const u = currentUser(req);
+    if (!canRefresh(u)) return reply.code(403).send({ error: 'No tienes permiso para sincronizar' });
+    if (!getGithubSettings().token) {
+      return reply.code(400).send({ error: 'Configura primero tu GITHUB_TOKEN en Configurar GitHub' });
+    }
+    await runProvider(github);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { token?: string; orgs?: string; webhookSecret?: string } }>('/api/github/config', async (req, reply) => {
+    const u = currentUser(req);
+    if (!isAdmin(u)) return reply.code(403).send({ error: 'Solo administradores' });
+    const b = req.body ?? {};
+    saveGithubSettings({
+      token: b.token !== undefined && b.token !== '__KEEP__' ? b.token : undefined,
+      orgs: b.orgs,
+      webhookSecret: b.webhookSecret,
+    });
+    const next = getGithubSettings();
+    if (next.token) runProvider(github).catch(() => {});
+    return { ok: true, configured: !!next.token };
+  });
+
+  app.post<{ Params: { id: string }; Body?: { read?: boolean } }>('/api/github/events/:id/read', async (req, reply) => {
+    const u = currentUser(req);
+    if (!canViewGithub(u)) return reply.code(403).send({ error: 'Sin permiso' });
+    const read = req.body?.read !== false;
+    markGithubEventRead(Number(req.params.id), read, u.name);
+    return { ok: true };
+  });
+
+  app.post('/api/github/events/read-all', async (req, reply) => {
+    const u = currentUser(req);
+    if (!canViewGithub(u)) return reply.code(403).send({ error: 'Sin permiso' });
+    const updated = markAllGithubEventsRead(u.name);
+    return { ok: true, updated };
   });
 
   // ---------- Web Push (PWA iPhone / iPad / escritorio) ----------
